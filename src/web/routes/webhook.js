@@ -5,7 +5,7 @@ import prisma from '../../db.js';
 import logger from '../../logger.js';
 import { verifyWebhookSignature } from '../../payments/cryptomus.js';
 import { verifyIpnSignature } from '../../payments/nowpayments.js';
-import { reconcileOrder } from '../../services/orders.js';
+import { reconcileOrder, logEvent } from '../../services/orders.js';
 
 const router = express.Router();
 
@@ -51,8 +51,22 @@ router.post('/cryptomus', async (req, res) => {
 // reconcileOrder() re-reading the payment from the NOWPayments API, which
 // requires that payment to carry THIS order's order_id and full price — so a
 // forged IPN can at worst trigger a harmless lookup.
-router.post('/nowpayments', async (req, res) => {
-  const body = req.body || {};
+// The global express.json only parses application/json; read anything else
+// (text/plain, form-encoded) here so an IPN is never seen as an empty body.
+function parseIpnBody(req) {
+  if (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body) && Object.keys(req.body).length) return req.body;
+  const raw = Buffer.isBuffer(req.body) ? req.body.toString('utf8') : typeof req.body === 'string' ? req.body : '';
+  if (!raw.trim()) return {};
+  try { return JSON.parse(raw); } catch { /* not JSON */ }
+  try { return Object.fromEntries(new URLSearchParams(raw)); } catch { return {}; }
+}
+
+router.post('/nowpayments', express.text({ type: () => true, limit: '1mb' }), async (req, res) => {
+  const body = parseIpnBody(req);
+  logger.info(
+    { order_id: body.order_id, payment_id: body.payment_id, status: body.payment_status, contentType: req.get('content-type') },
+    'NOWPayments IPN received'
+  );
   if (!body.order_id || !body.payment_id) return res.status(400).json({ ok: false });
   const sigOk = verifyIpnSignature(body, req.get('x-nowpayments-sig'));
   if (!sigOk) {
@@ -60,14 +74,17 @@ router.post('/nowpayments', async (req, res) => {
   }
 
   try {
-    const order = body.order_id
-      ? await prisma.order.findFirst({ where: { invoiceOrderId: String(body.order_id), method: 'NOWPAYMENTS' } })
-      : null;
+    const order = await prisma.order.findFirst({ where: { invoiceOrderId: String(body.order_id), method: 'NOWPAYMENTS' } });
     if (!order) {
       logger.warn({ order_id: body.order_id, payment_id: body.payment_id }, 'NOWPayments IPN: order not found');
       return res.status(200).json({ ok: true, note: 'order not found' });
     }
-    const status = await reconcileOrder(order, { paymentId: body.payment_id ? String(body.payment_id) : undefined });
+    // Visible in the dashboard order timeline, so failures can be diagnosed without server logs.
+    await logEvent(order.id, 'ipn', `NOWPayments: ${body.payment_status} · payment ${body.payment_id} · signature ${sigOk ? 'ok' : 'INVALID'}`);
+    const status = await reconcileOrder(order, {
+      paymentId: String(body.payment_id),
+      signedIpn: sigOk ? body : undefined,
+    });
     logger.info({ order: order.publicId, ipnStatus: body.payment_status, status }, 'NOWPayments IPN processed');
     return res.status(200).json({ ok: true });
   } catch (e) {

@@ -21,7 +21,7 @@ export async function availableStock(productId) {
   return stockOf(p);
 }
 
-async function logEvent(orderId, type, message = '') {
+export async function logEvent(orderId, type, message = '') {
   try {
     await prisma.orderEvent.create({ data: { orderId, type, message } });
   } catch (e) {
@@ -912,7 +912,7 @@ export async function reconcileOrder(order, opts = {}) {
   // Manually-verified methods (Binance, Bybit, …) are confirmed by an admin,
   // never by an API call.
   if (config.manualMethodKeys.has(order.method)) return order.status;
-  if (order.method === 'NOWPAYMENTS') return reconcileNowPayments(order, opts.paymentId);
+  if (order.method === 'NOWPAYMENTS') return reconcileNowPayments(order, opts.paymentId, opts.signedIpn);
   if (!order.invoiceUuid && !order.invoiceOrderId) return order.status;
   let info;
   try {
@@ -939,30 +939,59 @@ export async function reconcileOrder(order, opts = {}) {
   return order.status; // still pending/processing
 }
 
-async function reconcileNowPayments(order, paymentId) {
-  const pid = paymentId || order.paymentRef;
+// Why a NOWPayments payment can't be used for this order, or null if it can.
+// It must belong to THIS order and be for at least its full price. (Higher is
+// fine: a "Payment markup" set in the NOWPayments dashboard raises it.)
+function nowpaymentsMismatch(order, info) {
+  const reasons = [];
+  if (String(info?.order_id) !== String(order.invoiceOrderId)) reasons.push(`order_id ${info?.order_id} ≠ ${order.invoiceOrderId}`);
+  if (!(Number(info?.price_amount) >= num(order.amount) - 0.01)) reasons.push(`price ${info?.price_amount} < ${num(order.amount)}`);
+  if (String(info?.price_currency || '').toLowerCase() !== String(order.currency).toLowerCase()) reasons.push(`currency ${info?.price_currency} ≠ ${order.currency}`);
+  return reasons.length ? reasons.join('; ') : null;
+}
+
+// Add a timeline note unless the latest event already says the same thing
+// (the poller re-checks every tick).
+async function noteOnce(orderId, message) {
+  try {
+    const last = await prisma.orderEvent.findFirst({ where: { orderId }, orderBy: { id: 'desc' } });
+    if (last?.message === message) return;
+  } catch { /* fall through and log it */ }
+  await logEvent(orderId, 'note', message);
+}
+
+/**
+ * opts.paymentId — payment_id to check (IPN / admin input; else the stored one)
+ * opts.signedIpn  — the IPN body, ONLY when its HMAC signature verified. It is
+ *   then trustworthy on its own and is used if the API lookup fails or returns
+ *   something we can't match (the API stays first choice when it works).
+ */
+async function reconcileNowPayments(order, paymentId, signedIpn) {
+  const pid = paymentId || order.paymentRef || (signedIpn?.payment_id ? String(signedIpn.payment_id) : null);
   // No payment yet: the customer hasn't picked a coin on the invoice page.
   // NOWPayments only tells us the payment_id through the IPN.
   if (!pid) return order.status;
 
-  let info;
+  let info = null;
+  let problem = null;
   try {
-    info = await nowpayments.getPayment(pid);
+    const api = await nowpayments.getPayment(pid);
+    const mismatch = nowpaymentsMismatch(order, api);
+    if (mismatch) problem = `NOWPayments API payment ${pid} not accepted: ${mismatch}`;
+    else info = api;
   } catch (e) {
-    logger.warn({ err: e.message, order: order.publicId }, 'reconcile: NOWPayments payment fetch failed');
-    return order.status;
+    problem = `NOWPayments API lookup of payment ${pid} failed: ${e.message}`;
   }
 
-  // The payment must belong to THIS order and be for at least its full price —
-  // never deliver on a payment we can't tie to the invoice we created. (Higher
-  // is fine: a "Payment markup" set in the NOWPayments dashboard raises it.)
-  const priceOk = Number(info.price_amount) >= num(order.amount) - 0.01 &&
-    String(info.price_currency || '').toLowerCase() === String(order.currency).toLowerCase();
-  if (String(info.order_id) !== String(order.invoiceOrderId) || !priceOk) {
-    logger.warn(
-      { order: order.publicId, pid, gotOrder: info.order_id, price: info.price_amount, cur: info.price_currency },
-      'NOWPayments payment does not match order — ignored'
-    );
+  if (!info && signedIpn && String(signedIpn.payment_id) === String(pid) && !nowpaymentsMismatch(order, signedIpn)) {
+    info = signedIpn;
+    logger.warn({ order: order.publicId, pid, problem }, 'NOWPayments: using signed IPN (API lookup unusable)');
+    await noteOnce(order.id, `${problem} — used the signed IPN instead`);
+  }
+  if (!info) {
+    if (signedIpn) problem += `; signed IPN not usable either (${nowpaymentsMismatch(order, signedIpn) || 'different payment'})`;
+    logger.warn({ order: order.publicId, pid, problem }, 'NOWPayments payment not accepted');
+    await noteOnce(order.id, problem);
     return order.status;
   }
 
