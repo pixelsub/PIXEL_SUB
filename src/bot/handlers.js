@@ -3,7 +3,7 @@ import prisma from '../db.js';
 import { emojiHtml, UI } from '../emoji.js';
 import logger from '../logger.js';
 import config from '../config.js';
-import { money, num, escapeHtml } from '../utils.js';
+import { money, num, escapeHtml, dhakaTime } from '../utils.js';
 import { getSetting, render } from '../services/settings.js';
 import { isEnabled as cryptoEnabled } from '../payments/cryptomus.js';
 import { isEnabled as nowpaymentsEnabled } from '../payments/nowpayments.js';
@@ -648,7 +648,7 @@ async function showOrderDetail(ctx, orderId) {
     `🧾 <b>Order ${escapeHtml(order.publicId)}</b>\n` +
     `${statusEmoji(order.status)} <b>Status:</b> ${order.status}\n` +
     `💵 <b>Total:</b> ${money(num(order.amount), order.currency)}\n` +
-    `🗓️ ${new Date(order.createdAt).toISOString().slice(0, 16).replace('T', ' ')} UTC\n\n` +
+    `🗓️ ${dhakaTime(order.createdAt)}\n\n` +
     `${lines}${deliveredBlock}`;
 
   await smartSend(ctx, text, orderDetailKeyboard(order));

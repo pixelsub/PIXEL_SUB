@@ -38,6 +38,13 @@ export function startOfDay(d = new Date()) {
   return new Date(t - (((t % DAY_MS) + DAY_MS) % DAY_MS) - DHAKA_OFFSET_MS);
 }
 
+// "2026-11-28 14:05 BDT" — a timestamp shown to Bangladeshi users/admins,
+// independent of the server's timezone (Railway runs in UTC).
+export function dhakaTime(d) {
+  if (!d) return '—';
+  return new Date(new Date(d).getTime() + DHAKA_OFFSET_MS).toISOString().slice(0, 16).replace('T', ' ') + ' BDT';
+}
+
 // Escape user-provided text for Telegram HTML parse mode
 export function escapeHtml(str = '') {
   return String(str)

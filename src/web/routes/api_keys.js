@@ -3,7 +3,7 @@ import express from 'express';
 import prisma from '../../db.js';
 import config from '../../config.js';
 import { requireAuth } from '../auth.js';
-import { num } from '../../utils.js';
+import { num, startOfDay } from '../../utils.js';
 import { emojiPlain } from '../../emoji.js';
 import { generateApiKey } from '../../services/api_keys.js';
 import { awardResellerBonus } from '../../services/referrals.js';
@@ -98,7 +98,7 @@ router.get('/:id/details', async (req, res) => {
   const source = ['api', 'all', 'topup'].includes(req.query.source) ? req.query.source : 'api';
 
   const apiDelivered = { apiKeyId: key.id, status: 'DELIVERED' };
-  const dayStart = new Date(); dayStart.setHours(0, 0, 0, 0);
+  const dayStart = startOfDay(); // Bangladesh day, like the dashboard
   const monthAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
 
   // Order list filter. "all" and "topup" need a linked account.

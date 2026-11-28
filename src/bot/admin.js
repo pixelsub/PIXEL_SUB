@@ -3,7 +3,7 @@ import { emojiHtml, emojiPlain, emojiFromMessage, productButton, UI } from '../e
 import prisma from '../db.js';
 import logger from '../logger.js';
 import config from '../config.js';
-import { money, num, escapeHtml, sleep, chunk, startOfDay } from '../utils.js';
+import { money, num, escapeHtml, sleep, chunk, startOfDay, dhakaTime } from '../utils.js';
 import { stockOf } from '../services/stock.js';
 import { queueNewProductCheck } from '../services/channel.js';
 import { sendMessageSafe } from './delivery.js';
@@ -788,7 +788,7 @@ function methodLabel(key) {
 }
 
 function fmtDate(d) {
-  return d ? new Date(d).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : '—';
+  return dhakaTime(d);
 }
 
 function customerName(u) {

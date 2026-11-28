@@ -5,7 +5,7 @@ import { InlineKeyboard } from 'grammy';
 import prisma from '../db.js';
 import config from '../config.js';
 import logger from '../logger.js';
-import { money, num, escapeHtml } from '../utils.js';
+import { money, num, escapeHtml, dhakaTime } from '../utils.js';
 import { generateApiKey } from '../services/api_keys.js';
 
 const apiBase = () => `${config.publicUrl}/api/v1`;
@@ -49,7 +49,7 @@ export async function showResellerApi(ctx) {
   else {
     status =
       `🟢 <b>API key active</b>: <code>${escapeHtml(key.keyPrefix)}…</code>\n` +
-      `🕒 Last used: ${key.lastUsedAt ? key.lastUsedAt.toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : 'never'}\n` +
+      `🕒 Last used: ${key.lastUsedAt ? dhakaTime(key.lastUsedAt) : 'never'}\n` +
       `🧾 API orders: <b>${sales._count._all}</b> (${money(num(sales._sum.amount))})`;
   }
 
