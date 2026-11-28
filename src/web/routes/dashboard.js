@@ -4,6 +4,8 @@ import prisma from '../../db.js';
 import { requireAuth } from '../auth.js';
 import { num, startOfDay } from '../../utils.js';
 import { stockOf } from '../../services/stock.js';
+import { isEnabled as cryptomusEnabled } from '../../payments/cryptomus.js';
+import { isEnabled as nowpaymentsEnabled } from '../../payments/nowpayments.js';
 
 const router = express.Router();
 router.use(requireAuth);
@@ -139,7 +141,15 @@ router.get('/', async (req, res) => {
     .map((r) => ({ ...r, profit: +(r.revenue - r.cost).toFixed(2) }))
     .sort((a, b) => b.profit - a.profit);
 
+  // Which crypto gateways are switched on — the dashboard shows a tile/column
+  // for each one that is on (or that still has orders in the window).
+  const [cmOn, npOn] = await Promise.all([
+    cryptomusEnabled().catch(() => false),
+    nowpaymentsEnabled().catch(() => false),
+  ]);
+
   res.json({
+    providers: { CRYPTOMUS: cmOn, NOWPAYMENTS: npOn },
     stats: {
       totalUsers,
       newUsersToday,

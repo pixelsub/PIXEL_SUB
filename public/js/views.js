@@ -56,32 +56,50 @@ const Views = (() => {
     const tm = d.todayMethods || {};
     const mt = (k) => tm[k] || { orders: 0, amount: 0, topups: 0 };
     const sub = (m) => `${num(m.orders)} orders${m.topups ? ` (${num(m.topups)} top-ups)` : ''}`;
-    wrap.appendChild(el('div', { class: 'grid cols-4', style: 'margin-top:18px' }, [
+    // Crypto gateways: shown while switched on, or while they still have
+    // orders (today for the tile, last 14 days for the table column).
+    const prov = d.providers || { CRYPTOMUS: true };
+    const GATEWAYS = [
+      { key: 'CRYPTOMUS', label: 'Cryptomus', icon: '🪙', tint: 'linear-gradient(135deg,#22d3ee,#6c5cff)' },
+      { key: 'NOWPAYMENTS', label: 'NOWPayments', icon: '🌐', tint: 'linear-gradient(135deg,#37d399,#6c5cff)' },
+    ];
+    const series = d.series || [];
+    const tileGateways = GATEWAYS.filter((g) => prov[g.key] || mt(g.key).orders > 0);
+    const colGateways = GATEWAYS.filter((g) => prov[g.key] || series.some((day) => day.methods?.[g.key]?.orders > 0));
+    const methodTiles = [
       statTile({ icon: '🟡', label: 'Binance Today', value: money(mt('BINANCE').amount), delta: sub(mt('BINANCE')), tint: 'linear-gradient(135deg,#ffb020,#f59e0b)' }),
       statTile({ icon: '🟠', label: 'Bybit Today', value: money(mt('BYBIT').amount), delta: sub(mt('BYBIT')), tint: 'linear-gradient(135deg,#ff8a3d,#ff5c7a)' }),
-      statTile({ icon: '🪙', label: 'Crypto (Cryptomus) Today', value: money(mt('CRYPTOMUS').amount), delta: sub(mt('CRYPTOMUS')), tint: 'linear-gradient(135deg,#22d3ee,#6c5cff)' }),
+      ...tileGateways.map((g) => statTile({
+        icon: g.icon,
+        label: `${g.label} Today${prov[g.key] ? '' : ' (off)'}`,
+        value: money(mt(g.key).amount),
+        delta: sub(mt(g.key)),
+        tint: g.tint,
+      })),
       statTile({ icon: '👛', label: 'Paid by Balance Today', value: num(mt('BALANCE').orders), delta: `${money(mt('BALANCE').amount)} from wallet`, tint: 'linear-gradient(135deg,#37d399,#22d3ee)' }),
-    ]));
+    ];
+    wrap.appendChild(el('div', { class: `grid cols-${methodTiles.length >= 5 ? 5 : 4}`, style: 'margin-top:18px' }, methodTiles));
 
     // Daily history, last 14 days (Bangladesh days), newest first.
-    const hist = [...(d.series || [])].reverse().map((day) => {
+    const hist = [...series].reverse().map((day) => {
       const m = (k) => (day.methods && day.methods[k]) || { orders: 0, amount: 0 };
       return el('tr', {}, [
         el('td', { text: day.date }),
         el('td', { text: num(day.orders) }),
         el('td', { text: `${money(m('BINANCE').amount)} (${num(m('BINANCE').orders)})` }),
         el('td', { text: `${money(m('BYBIT').amount)} (${num(m('BYBIT').orders)})` }),
-        el('td', { text: `${money(m('CRYPTOMUS').amount)} (${num(m('CRYPTOMUS').orders)})` }),
+        ...colGateways.map((g) => el('td', { text: `${money(m(g.key).amount)} (${num(m(g.key).orders)})` })),
         el('td', { text: `${num(m('BALANCE').orders)} · ${money(m('BALANCE').amount)}` }),
       ]);
     });
+    const receivedVia = ['Binance', 'Bybit', ...colGateways.map((g) => g.label)].join('/');
     wrap.appendChild(el('div', { class: 'card', style: 'margin-top:18px' }, [
       el('div', { class: 'card-head' }, [el('div', {}, [
         el('h3', { text: 'Daily orders by payment method' }),
-        el('div', { class: 'sub', text: 'Amount (orders) per day · Binance/Bybit/Cryptomus include wallet top-ups · Balance = orders paid from wallet' }),
+        el('div', { class: 'sub', text: `Amount (orders) per day · ${receivedVia} include wallet top-ups · Balance = orders paid from wallet` }),
       ])]),
       el('div', { class: 'table-wrap' }, [el('table', { class: 'table' }, [
-        el('thead', {}, [el('tr', {}, ['Date', 'Orders', 'Binance', 'Bybit', 'Cryptomus', 'Balance'].map((h) => el('th', { text: h })))]),
+        el('thead', {}, [el('tr', {}, ['Date', 'Orders', 'Binance', 'Bybit', ...colGateways.map((g) => g.label), 'Balance'].map((h) => el('th', { text: h })))]),
         el('tbody', {}, hist),
       ])]),
     ]));

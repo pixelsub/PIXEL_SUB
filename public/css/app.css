@@ -166,6 +166,7 @@ label.switch input { display: none; }
 
 /* ---------- Cards / grid ---------- */
 .grid { display: grid; gap: 18px; }
+.cols-5 { grid-template-columns: repeat(5, 1fr); }
 .cols-4 { grid-template-columns: repeat(4, 1fr); }
 .cols-3 { grid-template-columns: repeat(3, 1fr); }
 .cols-2 { grid-template-columns: repeat(2, 1fr); }
@@ -307,7 +308,8 @@ tbody tr:last-child td { border-bottom: none; }
 .toast .tc { font-size: 18px; }
 
 /* ---------- Responsive ---------- */
-@media (max-width: 1080px) { .cols-4 { grid-template-columns: repeat(2, 1fr); } .cols-3 { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 1280px) { .cols-5 { grid-template-columns: repeat(3, 1fr); } }
+@media (max-width: 1080px) { .cols-4, .cols-5 { grid-template-columns: repeat(2, 1fr); } .cols-3 { grid-template-columns: 1fr 1fr; } }
 @media (max-width: 860px) {
   .app { grid-template-columns: 1fr; }
   .sidebar { position: fixed; z-index: 60; width: 264px; transform: translateX(-110%); transition: transform .25s ease; }
@@ -316,7 +318,7 @@ tbody tr:last-child td { border-bottom: none; }
   .view { padding: 18px; }
   .cols-2, .cols-3, .form-grid { grid-template-columns: 1fr; }
 }
-@media (max-width: 560px) { .cols-4 { grid-template-columns: 1fr; } }
+@media (max-width: 560px) { .cols-4, .cols-5 { grid-template-columns: 1fr; } }
 
 /* Profit figures in the per-product table */
 .table td.ok { color: #7cf0c3; font-weight: 600; }
