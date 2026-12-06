@@ -84,6 +84,30 @@ const config = {
     feePaidByUser: (process.env.NOWPAYMENTS_FEE_PAID_BY_USER ?? 'true').trim().toLowerCase() !== 'false',
   },
 
+  // EPS (eps.com.bd) — BDT payments: bKash, Nagad, Rocket, cards, banking.
+  eps: {
+    username: required('EPS_USERNAME'),
+    password: required('EPS_PASSWORD'),
+    hashKey: required('EPS_HASH_KEY'),
+    merchantId: required('EPS_MERCHANT_ID'),
+    storeId: required('EPS_STORE_ID'),
+    // Sandbox: https://sandboxpgapi.eps.com.bd/v1
+    apiBase: (process.env.EPS_API_BASE || 'https://pgapi.eps.com.bd/v1').trim().replace(/\/+$/, ''),
+    // USDT → BDT rate used until an admin changes it in the dashboard.
+    defaultRate: float('EPS_USDT_BDT_RATE', 128) || 128,
+    // 1 = Web, 2 = Android, 3 = iOS (EPS guide).
+    transactionTypeId: int('EPS_TRANSACTION_TYPE_ID', 1),
+    // EPS requires a full customer address; we only know the Telegram name.
+    customerDefaults: {
+      name: 'Pixelsub Customer',
+      email: (process.env.EPS_CUSTOMER_EMAIL || 'customer@pixelsub.shop').trim(),
+      phone: (process.env.EPS_CUSTOMER_PHONE || '01700000000').trim(),
+      address: 'Dhaka',
+      city: 'Dhaka',
+      postcode: '1000',
+    },
+  },
+
   binance: {
     payId: (process.env.BINANCE_PAY_ID || '').trim(),
     // Read-only API credentials used to auto-verify incoming Binance Pay

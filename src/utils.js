@@ -15,7 +15,7 @@ export function invoiceOrderId() {
   return `inv_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
 }
 
-const CURRENCY_SYMBOLS = { USD: '$', EUR: '€', GBP: '£', RUB: '₽', INR: '₹', UAH: '₴' };
+const CURRENCY_SYMBOLS = { USD: '$', EUR: '€', GBP: '£', RUB: '₽', INR: '₹', UAH: '₴', BDT: '৳' };
 export function money(amount, currency = config.shop.currency) {
   const n = Number(amount);
   const sym = CURRENCY_SYMBOLS[currency] || '';

@@ -12,6 +12,7 @@ import { bot } from './instance.js';
 import { setSetting } from '../services/settings.js';
 import { isConfigured as cryptomusConfigured, isEnabled as cryptomusEnabled } from '../payments/cryptomus.js';
 import { isConfigured as nowpaymentsConfigured, isEnabled as nowpaymentsEnabled } from '../payments/nowpayments.js';
+import { isConfigured as epsConfigured, isEnabled as epsEnabled, getBdtRate } from '../payments/eps.js';
 
 // In-memory per-admin conversation state (fine: only admins use it, resets on restart).
 const adminState = new Map();
@@ -49,11 +50,13 @@ export async function showAdminMenu(ctx) {
     prisma.order.count({ where: { status: 'PENDING' } }),
     prisma.product.count(),
   ]);
-  const [revenue, pendingCredits, cryptoOn, nowOn] = await Promise.all([
+  const [revenue, pendingCredits, cryptoOn, nowOn, epsOn, epsRate] = await Promise.all([
     prisma.order.aggregate({ _sum: { amount: true }, where: { status: { in: ['PAID', 'DELIVERED'] }, kind: 'PURCHASE' } }),
     prisma.creditRequest.count({ where: { status: 'PENDING' } }),
     cryptomusEnabled(),
     nowpaymentsEnabled(),
+    epsEnabled(),
+    getBdtRate(),
   ]);
 
   const text =
@@ -85,6 +88,9 @@ export async function showAdminMenu(ctx) {
   if (nowpaymentsConfigured()) {
     kb.text(nowOn ? '🌐 NOWPayments: ✅ ON (tap to turn off)' : '🌐 NOWPayments: ⛔ OFF (tap to turn on)', 'a:nptoggle').row();
   }
+  if (epsConfigured()) {
+    kb.text(epsOn ? `🇧🇩 EPS (৳${epsRate}/USDT): ✅ ON (tap to turn off)` : `🇧🇩 EPS (৳${epsRate}/USDT): ⛔ OFF (tap to turn on)`, 'a:epstoggle').row();
+  }
   kb.text('🛍️ Open Shop (as customer)', 'shop');
   await adminSend(ctx, text, kb);
 }
@@ -93,6 +99,13 @@ async function toggleNowPayments(ctx) {
   const turnOn = !(await nowpaymentsEnabled());
   await setSetting('nowpayments_enabled', turnOn ? 'true' : 'false');
   logger.info({ admin: ctx.from.id, enabled: turnOn }, 'NOWPayments toggled');
+  await showAdminMenu(ctx);
+}
+
+async function toggleEps(ctx) {
+  const turnOn = !(await epsEnabled());
+  await setSetting('eps_enabled', turnOn ? 'true' : 'false');
+  logger.info({ admin: ctx.from.id, enabled: turnOn }, 'EPS toggled');
   await showAdminMenu(ctx);
 }
 
@@ -782,6 +795,7 @@ function statusDot(s) {
 function methodLabel(key) {
   if (key === 'CRYPTOMUS') return '🪙 Cryptomus';
   if (key === 'NOWPAYMENTS') return '🌐 NOWPayments';
+  if (key === 'EPS') return '🇧🇩 EPS (BDT)';
   if (key === 'BALANCE') return '💳 Wallet balance';
   const m = config.manualMethod(key);
   return m ? `${m.emoji} ${m.label} (manual)` : (key || '—');
@@ -969,6 +983,7 @@ export function registerAdminHandlers(bot) {
     [/^a:stats$/, (ctx) => showStats(ctx)],
     [/^a:cmtoggle$/, (ctx) => toggleCryptomus(ctx)],
     [/^a:nptoggle$/, (ctx) => toggleNowPayments(ctx)],
+    [/^a:epstoggle$/, (ctx) => toggleEps(ctx)],
     [/^a:products$/, (ctx) => listProducts(ctx)],
     [/^a:pnew$/, (ctx) => startAddProduct(ctx)],
     [/^a:prod:(\d+)$/, (ctx) => showProduct(ctx, Number(ctx.match[1]))],

@@ -18,6 +18,10 @@ export const DEFAULT_SETTINGS = {
   cryptomus_enabled: 'true',
   // Same switch for NOWPayments (only matters once its API keys are set).
   nowpayments_enabled: 'true',
+  // Same switch for EPS (BDT: bKash / Nagad / cards), plus its USDT→BDT rate.
+  // Empty rate = EPS_USDT_BDT_RATE (default 128).
+  eps_enabled: 'true',
+  eps_bdt_rate: '',
   // Telegram channel auto-posting (see src/services/channel.js)
   channel_id: '',
   channel_daily_enabled: 'true',

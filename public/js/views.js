@@ -62,6 +62,7 @@ const Views = (() => {
     const GATEWAYS = [
       { key: 'CRYPTOMUS', label: 'Cryptomus', icon: '🪙', tint: 'linear-gradient(135deg,#22d3ee,#6c5cff)' },
       { key: 'NOWPAYMENTS', label: 'NOWPayments', icon: '🌐', tint: 'linear-gradient(135deg,#37d399,#6c5cff)' },
+      { key: 'EPS', label: 'EPS (BDT)', icon: '🇧🇩', tint: 'linear-gradient(135deg,#16a34a,#dc2626)' },
     ];
     const series = d.series || [];
     const tileGateways = GATEWAYS.filter((g) => prov[g.key] || mt(g.key).orders > 0);
@@ -928,6 +929,7 @@ const Views = (() => {
         el('div', { class: 'k', text: 'Bot' }), el('div', { class: 'v' }, [healthPill(rt.botConfigured)]),
         el('div', { class: 'k', text: 'Cryptomus' }), el('div', { class: 'v' }, [healthPill(rt.cryptomusConfigured)]),
         el('div', { class: 'k', text: 'NOWPayments' }), el('div', { class: 'v' }, [healthPill(rt.nowpaymentsConfigured)]),
+        el('div', { class: 'k', text: 'EPS (BDT)' }), el('div', { class: 'v' }, [healthPill(rt.epsConfigured)]),
         el('div', { class: 'k', text: 'Environment' }), el('div', { class: 'v', text: rt.env }),
         el('div', { class: 'k', text: 'Currency' }), el('div', { class: 'v', text: rt.currency }),
         el('div', { class: 'k', text: 'Poll interval' }), el('div', { class: 'v', text: rt.pollIntervalSec + 's' }),
@@ -952,6 +954,8 @@ const Views = (() => {
         // Off hides the Crypto (Cryptomus) buttons in the bot; open invoices still confirm.
         field('Crypto payment (Cryptomus)', `<label class="switch"><input type="checkbox" id="s-cryptomus_enabled" ${s.cryptomus_enabled !== 'false' ? 'checked' : ''}/><span class="track"></span></label>`),
         field('Crypto payment (NOWPayments)', `<label class="switch"><input type="checkbox" id="s-nowpayments_enabled" ${s.nowpayments_enabled !== 'false' ? 'checked' : ''}/><span class="track"></span></label>`),
+        field('EPS payment (bKash / Nagad / Card)', `<label class="switch"><input type="checkbox" id="s-eps_enabled" ${s.eps_enabled !== 'false' ? 'checked' : ''}/><span class="track"></span></label>`),
+        field('EPS rate: 1 USDT = ? BDT', `<input id="s-eps_bdt_rate" type="number" min="1" step="0.01" placeholder="${esc(String(rt.epsDefaultRate || 128))}" value="${esc(s.eps_bdt_rate || '')}" />`),
         f('welcome_message', 'Welcome message', true),
         f('shop_intro', 'Shop intro', true),
         f('order_paid_message', 'Payment confirmed message', true),
@@ -969,6 +973,10 @@ const Views = (() => {
       payload.maintenance_mode = document.getElementById('s-maintenance_mode').checked ? 'true' : 'false';
       payload.cryptomus_enabled = document.getElementById('s-cryptomus_enabled').checked ? 'true' : 'false';
       payload.nowpayments_enabled = document.getElementById('s-nowpayments_enabled').checked ? 'true' : 'false';
+      payload.eps_enabled = document.getElementById('s-eps_enabled').checked ? 'true' : 'false';
+      const rate = document.getElementById('s-eps_bdt_rate').value.trim();
+      if (rate && !(parseFloat(rate) > 0)) { toast('EPS rate must be a positive number', 'bad'); return; }
+      payload.eps_bdt_rate = rate;
       saveBtn.disabled = true;
       try { await API.put('/settings', { settings: payload }); toast('Settings saved'); document.getElementById('brand-name').textContent = payload.shop_name || 'Shop Control'; }
       catch (e) { toast(e.message, 'bad'); }

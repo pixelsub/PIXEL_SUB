@@ -4,6 +4,7 @@ import logger from '../logger.js';
 import { reconcileOrder, expireStaleOrders } from '../services/orders.js';
 import { isConfigured as cryptomusConfigured } from './cryptomus.js';
 import { isConfigured as nowpaymentsConfigured } from './nowpayments.js';
+import { isConfigured as epsConfigured } from './eps.js';
 
 let timer = null;
 let running = false;
@@ -21,6 +22,9 @@ async function tick() {
     const or = [];
     if (cryptomusConfigured()) or.push({ method: 'CRYPTOMUS', invoiceUuid: { not: null } });
     if (nowpaymentsConfigured()) or.push({ method: 'NOWPAYMENTS', paymentRef: { not: null } });
+    // EPS has no server callback at all — the poller is what catches a
+    // customer who paid but never came back to the return page.
+    if (epsConfigured()) or.push({ method: 'EPS', paymentRef: { not: null } });
     if (!or.length) return;
     const pending = await prisma.order.findMany({
       where: { status: 'PENDING', OR: or },
@@ -46,8 +50,8 @@ async function tick() {
 }
 
 export function startPoller() {
-  if (!cryptomusConfigured() && !nowpaymentsConfigured()) {
-    logger.warn('No crypto provider configured — payment poller disabled.');
+  if (!cryptomusConfigured() && !nowpaymentsConfigured() && !epsConfigured()) {
+    logger.warn('No payment provider configured — payment poller disabled.');
     return;
   }
   const intervalMs = Math.max(15, config.shop.pollIntervalSec) * 1000;

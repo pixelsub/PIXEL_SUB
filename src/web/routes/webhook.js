@@ -94,6 +94,62 @@ router.post('/nowpayments', express.text({ type: () => true, limit: '1mb' }), as
   }
 });
 
+// EPS return page. EPS sends the customer's BROWSER here (success / fail /
+// cancel URL) with the result in the query string. None of that is trusted:
+// the order is found by its merchantTransactionId and reconcileOrder() reads
+// the real status from the EPS API before anything is delivered.
+function epsPage(title, message, ok, botLink) {
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const button = botLink ? `<a href="${esc(botLink)}" style="display:inline-block;margin-top:20px;padding:12px 22px;background:#229ED9;color:#fff;border-radius:10px;text-decoration:none;font-weight:600">Back to Telegram</a>` : '';
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title></head>
+<body style="font-family:system-ui,sans-serif;background:#0f1115;color:#e8e8ea;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0">
+<div style="max-width:420px;padding:32px;text-align:center"><div style="font-size:56px">${ok ? '✅' : '⚠️'}</div><h2>${esc(title)}</h2><p style="color:#a9abb3;line-height:1.5">${esc(message)}</p>${button}</div></body></html>`;
+}
+
+async function epsReturn(req, res) {
+  const q = req.query || {};
+  const mtid = String(req.params.mtid || '').trim();
+  const result = String(req.params.result || '').toLowerCase();
+  logger.info({ mtid, result, status: q.Status || q.status }, 'EPS return');
+  let botLink = null;
+  try {
+    const { getBotUsername } = await import('../../services/channel.js');
+    const u = await getBotUsername();
+    if (u) botLink = `https://t.me/${u}`;
+  } catch { /* link is optional */ }
+
+  try {
+    const order = mtid && /^\d{10,30}$/.test(mtid)
+      ? await prisma.order.findFirst({ where: { method: 'EPS', paymentRef: mtid } })
+      : null;
+    if (!order) {
+      return res.status(200).send(epsPage('Payment status', result === 'success'
+        ? 'If your payment went through, your order will arrive in Telegram automatically within a minute.'
+        : 'Your payment was not completed. You can go back to Telegram and try again.', result === 'success', botLink));
+    }
+    await logEvent(order.id, 'ipn', `EPS return: ${result || '?'} · status ${q.Status || q.status || '?'}`);
+    const status = await reconcileOrder(order);
+    const fresh = await prisma.order.findUnique({ where: { id: order.id } });
+    const done = ['PAID', 'DELIVERED'].includes(fresh?.status) || status === 'PAID';
+    if (done) {
+      return res.status(200).send(epsPage('Payment successful', fresh.kind === 'TOPUP'
+        ? 'Your wallet has been topped up. Go back to Telegram to see your new balance.'
+        : 'Thank you! Your order has been sent to you in Telegram.', true, botLink));
+    }
+    if (result === 'success') {
+      return res.status(200).send(epsPage('Confirming payment…', 'We are confirming your payment with EPS. Your order will arrive in Telegram automatically in a minute or two.', true, botLink));
+    }
+    return res.status(200).send(epsPage(result === 'cancel' ? 'Payment cancelled' : 'Payment failed',
+      'No money was taken for this order. Go back to Telegram and tap Pay Now to try again.', false, botLink));
+  } catch (e) {
+    logger.error({ err: e.message, mtid }, 'EPS return processing error');
+    return res.status(200).send(epsPage('Payment status', 'We could not confirm your payment right now. If you paid, your order will still arrive in Telegram automatically.', false, botLink));
+  }
+}
+// GET per the EPS guide; POST accepted too in case EPS form-posts the result.
+router.get('/eps/return/:result/:mtid', epsReturn);
+router.post('/eps/return/:result/:mtid', express.urlencoded({ extended: false }), epsReturn);
+
 // Hangout restock webhook. Set it up by sending `/api webhook <PUBLIC_URL>/api/webhook/hangout`
 // to @hangoutrobot, then put the signing key it gives you in HANGOUT_WEBHOOK_SECRET.
 // The payload is never trusted for data: a verified event only triggers a fresh

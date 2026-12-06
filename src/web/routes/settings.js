@@ -4,6 +4,7 @@ import { getAllSettings, setSettings, DEFAULT_SETTINGS } from '../../services/se
 import config from '../../config.js';
 import { isConfigured } from '../../payments/cryptomus.js';
 import { isConfigured as nowpaymentsConfigured } from '../../payments/nowpayments.js';
+import { isConfigured as epsConfigured } from '../../payments/eps.js';
 
 const router = express.Router();
 router.use(requireAuth);
@@ -24,6 +25,8 @@ router.get('/', async (req, res) => {
       cryptomusConfigured: isConfigured(),
       nowpaymentsConfigured: nowpaymentsConfigured(),
       nowpaymentsIpnUrl: `${config.publicUrl}/api/webhook/nowpayments`,
+      epsConfigured: epsConfigured(),
+      epsDefaultRate: config.eps.defaultRate,
       adminTelegramIds: config.telegram.adminIds,
       supportUsername: config.telegram.supportUsername,
       env: config.env,

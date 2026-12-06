@@ -158,6 +158,7 @@ enum OrderStatus {
 enum PaymentMethod {
   CRYPTOMUS
   NOWPAYMENTS // hosted crypto invoice via nowpayments.io
+  EPS // BDT payment via eps.com.bd (bKash, Nagad, cards…)
   BINANCE // manual verification: customer pays the admin's Binance ID directly
   BYBIT // manual verification: customer pays the admin's Bybit UID directly
   BALANCE
@@ -175,7 +176,7 @@ model Order {
 
   // Cryptomus linkage
   invoiceUuid    String?       // Cryptomus payment uuid / NOWPayments invoice id
-  paymentRef     String?       // NOWPayments payment_id (known once the customer picks a coin)
+  paymentRef     String?       // NOWPayments payment_id (known once the customer picks a coin) / EPS merchantTransactionId
   invoiceOrderId String?       @unique // order_id we send to Cryptomus
   // Exchange transaction id (e.g. Binance Pay) matched to this order. Unique so
   // one incoming payment can never be used to settle two different orders.

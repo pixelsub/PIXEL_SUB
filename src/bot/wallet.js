@@ -9,8 +9,9 @@ import { payKeyboard, manualPayKeyboard, NOWPAYMENTS_FEE_NOTE } from './keyboard
 import { sendMessageSafe } from './delivery.js';
 import { isEnabled as cryptoEnabled } from '../payments/cryptomus.js';
 import { isEnabled as nowpaymentsEnabled } from '../payments/nowpayments.js';
+import { isEnabled as epsEnabled, getBdtRate, toBdt } from '../payments/eps.js';
 
-const providerEnabled = (p) => (p === 'NOWPAYMENTS' ? nowpaymentsEnabled() : cryptoEnabled());
+const providerEnabled = (p) => (p === 'NOWPAYMENTS' ? nowpaymentsEnabled() : p === 'EPS' ? epsEnabled() : cryptoEnabled());
 import { setTxPrompt, clearTxPrompt, clearQtyPrompt } from './tx_prompt.js';
 
 const PRESETS = [5, 10, 25, 50, 100];
@@ -57,7 +58,7 @@ function amountKeyboard(prefix, includeCustom = true) {
 
 async function showTopUp(ctx) {
   const hasManual = config.manualMethods.length > 0;
-  if (!hasManual && !(await cryptoEnabled()) && !(await nowpaymentsEnabled())) {
+  if (!hasManual && !(await cryptoEnabled()) && !(await nowpaymentsEnabled()) && !(await epsEnabled())) {
     return walletSend(ctx, '💳 <b>Top Up Wallet</b>\n\n⏸️ Top-ups are paused right now. Please check back soon.', new InlineKeyboard().text('⬅️ Wallet', 'balance'));
   }
   const text = hasManual
@@ -96,6 +97,14 @@ async function startTopUp(ctx, amount, provider = 'CRYPTOMUS') {
     return walletSend(ctx, '⚠️ Could not create the top-up invoice. Please try again shortly.', new InlineKeyboard().text('⬅️ Wallet', 'balance'));
   }
   const { order } = result;
+  if (provider === 'EPS') {
+    return walletSend(ctx,
+      `💳 <b>Top Up ${money(num(order.amount))}</b>\n` +
+      `🧾 <code>${escapeHtml(order.publicId)}</code>\n\n` +
+      `🇧🇩 You pay: <b>${money(Number(order.payAmount), 'BDT')}</b>\n\n` +
+      `Tap <b>Pay Now</b> to pay with bKash, Nagad, Rocket, card or internet banking. Your balance updates <b>automatically</b> once the payment confirms. ⚡`,
+      payKeyboard(order));
+  }
   const text =
     `💳 <b>Top Up ${money(num(order.amount))}</b>\n` +
     `🧾 <code>${escapeHtml(order.publicId)}</code>\n\n` +
@@ -181,14 +190,16 @@ async function createCreditRequest(ctx, amount) {
 async function chooseTopUpMethod(ctx, amount) {
   const hasCrypto = await cryptoEnabled();
   const hasNow = await nowpaymentsEnabled();
+  const hasEps = await epsEnabled();
   const manual = config.manualMethods;
 
   // More than one way to pay → let the customer choose.
-  if ((hasCrypto ? 1 : 0) + (hasNow ? 1 : 0) + manual.length > 1) {
+  if ((hasCrypto ? 1 : 0) + (hasNow ? 1 : 0) + (hasEps ? 1 : 0) + manual.length > 1) {
     await ack(ctx);
     const kb = new InlineKeyboard();
     if (hasCrypto) kb.text('Crypto ⚡ (Auto)', `w:tuc:${amount}`).icon(UI.usdt).row();
     if (hasNow) kb.text('NOWPayments ⚡ (Auto)', `w:tun:${amount}`).icon(UI.usdt).row();
+    if (hasEps) kb.text(`🇧🇩 ${money(toBdt(amount, await getBdtRate()), 'BDT')} bKash/Nagad/Card ⚡ (Auto)`, `w:tue:${amount}`).row();
     for (const m of manual) {
       const isAuto =
         (m.key === 'BINANCE' && config.binanceAutoVerify) ||
@@ -204,10 +215,10 @@ async function chooseTopUpMethod(ctx, amount) {
     }
     kb.text('⬅️ Back', 'w:topup');
     await walletSend(ctx, `💳 <b>Top Up ${money(amount)}</b>\n\nChoose your payment method:`, kb);
-  } else if (!hasCrypto && !hasNow && manual.length === 1) {
+  } else if (!hasCrypto && !hasNow && !hasEps && manual.length === 1) {
     await startManualTopUp(ctx, manual[0].key, amount);
   } else {
-    await startTopUp(ctx, amount, hasNow ? 'NOWPAYMENTS' : 'CRYPTOMUS');
+    await startTopUp(ctx, amount, hasEps ? 'EPS' : hasNow ? 'NOWPAYMENTS' : 'CRYPTOMUS');
   }
 }
 
@@ -246,6 +257,7 @@ export function registerWalletHandlers(bot) {
   // Direct crypto top-up (after method picker)
   bot.callbackQuery(/^w:tuc:(\d+(?:\.\d+)?)$/, async (ctx) => { await startTopUp(ctx, parseFloat(ctx.match[1])); });
   bot.callbackQuery(/^w:tun:(\d+(?:\.\d+)?)$/, async (ctx) => { await startTopUp(ctx, parseFloat(ctx.match[1]), 'NOWPAYMENTS'); });
+  bot.callbackQuery(/^w:tue:(\d+(?:\.\d+)?)$/, async (ctx) => { await startTopUp(ctx, parseFloat(ctx.match[1]), 'EPS'); });
   // Manual top-up for a specific method
   bot.callbackQuery(/^w:mt:([A-Z]+):(\d+(?:\.\d+)?)$/, async (ctx) => { await startManualTopUp(ctx, ctx.match[1], parseFloat(ctx.match[2])); });
   // Legacy Binance-only top-up button still live in older chat messages.

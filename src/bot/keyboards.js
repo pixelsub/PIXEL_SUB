@@ -2,6 +2,7 @@ import { InlineKeyboard } from 'grammy';
 import { parseEmoji, UI } from '../emoji.js';
 import { money, num } from '../utils.js';
 import config from '../config.js';
+import { toBdt } from '../payments/eps.js';
 
 // Shown under NOWPayments invoices. Exchanges deduct their withdrawal fee from
 // what is sent, which is what makes payments land "partially paid".
@@ -100,6 +101,10 @@ export function paymentKeyboard(product, qty, maxQty, opts = {}) {
   // NOWPayments: second hosted-crypto option (opts.nowpayments from nowpayments.isEnabled()).
   if (opts.nowpayments) {
     kb.text(`Pay ${money(total)} with NOWPayments ⚡ (Auto)`, `npchk:${product.id}:${qty}`).icon(UI.usdt).row();
+  }
+  // EPS: BDT payment (opts.eps = { rate } when eps.isEnabled()).
+  if (opts.eps) {
+    kb.text(`🇧🇩 Pay ${money(toBdt(+total.toFixed(2), opts.eps.rate), 'BDT')} with bKash/Nagad/Card ⚡ (Auto)`, `epschk:${product.id}:${qty}`).row();
   }
   // One button per manually-verified method (Binance, Bybit, …).
   for (const m of config.manualMethods) {

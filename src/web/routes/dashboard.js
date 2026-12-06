@@ -6,6 +6,7 @@ import { num, startOfDay } from '../../utils.js';
 import { stockOf } from '../../services/stock.js';
 import { isEnabled as cryptomusEnabled } from '../../payments/cryptomus.js';
 import { isEnabled as nowpaymentsEnabled } from '../../payments/nowpayments.js';
+import { isEnabled as epsEnabled } from '../../payments/eps.js';
 
 const router = express.Router();
 router.use(requireAuth);
@@ -17,7 +18,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 // YYYY-MM-DD of the Dhaka day containing d.
 const dhakaDate = (d) => new Date(new Date(d).getTime() + DHAKA_OFFSET_MS).toISOString().slice(0, 10);
 
-const emptyMethods = () => Object.fromEntries(['BINANCE', 'BYBIT', 'CRYPTOMUS', 'NOWPAYMENTS', 'BALANCE'].map((k) => [k, { orders: 0, amount: 0, topups: 0 }]));
+const emptyMethods = () => Object.fromEntries(['BINANCE', 'BYBIT', 'CRYPTOMUS', 'NOWPAYMENTS', 'EPS', 'BALANCE'].map((k) => [k, { orders: 0, amount: 0, topups: 0 }]));
 
 // GET /api/dashboard — headline stats + 14-day revenue series + recent orders
 router.get('/', async (req, res) => {
@@ -143,13 +144,14 @@ router.get('/', async (req, res) => {
 
   // Which crypto gateways are switched on — the dashboard shows a tile/column
   // for each one that is on (or that still has orders in the window).
-  const [cmOn, npOn] = await Promise.all([
+  const [cmOn, npOn, epsOn] = await Promise.all([
     cryptomusEnabled().catch(() => false),
     nowpaymentsEnabled().catch(() => false),
+    epsEnabled().catch(() => false),
   ]);
 
   res.json({
-    providers: { CRYPTOMUS: cmOn, NOWPAYMENTS: npOn },
+    providers: { CRYPTOMUS: cmOn, NOWPAYMENTS: npOn, EPS: epsOn },
     stats: {
       totalUsers,
       newUsersToday,

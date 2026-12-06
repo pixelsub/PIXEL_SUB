@@ -7,6 +7,7 @@ import { money, num, escapeHtml, dhakaTime } from '../utils.js';
 import { getSetting, render } from '../services/settings.js';
 import { isEnabled as cryptoEnabled } from '../payments/cryptomus.js';
 import { isEnabled as nowpaymentsEnabled } from '../payments/nowpayments.js';
+import { isEnabled as epsEnabled, getBdtRate } from '../payments/eps.js';
 import { createOrder, createManualOrder, notifyManualPending, reconcileOrder, payWithBalance, verifyBinanceByReference, verifyBybitByReference } from '../services/orders.js';
 import { showWallet, handleWalletText, clearWalletState } from './wallet.js';
 import { setTxPrompt, getTxPrompt, clearTxPrompt, qtyPrompt, clearQtyPrompt } from './tx_prompt.js';
@@ -202,6 +203,7 @@ async function showPayment(ctx, productId, qty) {
     balance: num(ctx.dbUser.balance),
     crypto: await cryptoEnabled(),
     nowpayments: await nowpaymentsEnabled(),
+    eps: (await epsEnabled()) ? { rate: await getBdtRate() } : null,
   }));
 }
 
@@ -296,9 +298,9 @@ async function doPayWithBalance(ctx, productId, qty) {
 
 async function doCheckout(ctx, productId, qty, provider = 'CRYPTOMUS') {
   // Old Crypto buttons stay in chats after the admin switches crypto off.
-  const enabled = provider === 'NOWPAYMENTS' ? await nowpaymentsEnabled() : await cryptoEnabled();
+  const enabled = provider === 'NOWPAYMENTS' ? await nowpaymentsEnabled() : provider === 'EPS' ? await epsEnabled() : await cryptoEnabled();
   if (!enabled) {
-    return ctx.answerCallbackQuery({ text: 'Crypto payment is turned off right now. Please choose another payment method.', show_alert: true }).catch(() => {});
+    return ctx.answerCallbackQuery({ text: 'This payment method is turned off right now. Please choose another payment method.', show_alert: true }).catch(() => {});
   }
   const product = await getProductWithStock(productId);
   if (!product || !product.isActive) {
@@ -327,6 +329,18 @@ async function doCheckout(ctx, productId, qty, provider = 'CRYPTOMUS') {
   }
 
   const { order } = result;
+  if (provider === 'EPS') {
+    const epsText =
+      `🇧🇩 <b>Pay with bKash / Nagad / Card ⚡ (Auto)</b>\n` +
+      `━━━━━━━━━━━━━━━\n\n` +
+      `🧾 Order: <b>${escapeHtml(order.publicId)}</b>\n` +
+      `${emojiHtml(product.emoji)} ${escapeHtml(product.name)} ×${qty}\n` +
+      `💵 <b>Amount:</b> ${money(Number(order.payAmount), 'BDT')} <i>(${money(num(order.amount), order.currency)})</i>\n\n` +
+      `💳 Tap <b>Pay Now</b> and pay with bKash, Nagad, Rocket, Upay, card or internet banking via EPS.\n\n` +
+      `🤖 Your payment is verified <b>automatically</b> and your items arrive here in seconds. ✅\n\n` +
+      `⏱️ This invoice expires in ${config.shop.orderExpiryMin} minutes.`;
+    return smartSend(ctx, epsText, payKeyboard(order));
+  }
   const text =
     `💎 <b>Pay with ${provider === 'NOWPAYMENTS' ? 'NOWPayments' : 'Crypto'} ⚡ (Auto)</b>\n` +
     `━━━━━━━━━━━━━━━\n\n` +
@@ -804,6 +818,9 @@ export function registerHandlers(bot) {
   });
   bot.callbackQuery(/^npchk:(\d+):(\d+)$/, async (ctx) => {
     await doCheckout(ctx, Number(ctx.match[1]), Number(ctx.match[2]), 'NOWPAYMENTS');
+  });
+  bot.callbackQuery(/^epschk:(\d+):(\d+)$/, async (ctx) => {
+    await doCheckout(ctx, Number(ctx.match[1]), Number(ctx.match[2]), 'EPS');
   });
   bot.callbackQuery(/^paybal:(\d+):(\d+)$/, async (ctx) => {
     await doPayWithBalance(ctx, Number(ctx.match[1]), Number(ctx.match[2]));

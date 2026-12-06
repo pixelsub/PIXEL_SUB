@@ -4,6 +4,7 @@ import config from '../config.js';
 import { shortId, invoiceOrderId, num } from '../utils.js';
 import * as cryptomus from '../payments/cryptomus.js';
 import * as nowpayments from '../payments/nowpayments.js';
+import * as eps from '../payments/eps.js';
 import * as binance from '../payments/binance.js';
 import * as bybit from '../payments/bybit.js';
 import { sendDelivery, sendOutOfStockApology, notifyAdmins, sendMessageSafe } from '../bot/delivery.js';
@@ -29,10 +30,25 @@ export async function logEvent(orderId, type, message = '') {
   }
 }
 
-// Hosted-invoice crypto providers. Both hand back an invoice id + a pay URL.
-export const INVOICE_PROVIDERS = new Set(['CRYPTOMUS', 'NOWPAYMENTS']);
+// Hosted-invoice providers. Each hands back an invoice id + a pay URL (plus,
+// for EPS, extra order fields to store).
+export const INVOICE_PROVIDERS = new Set(['CRYPTOMUS', 'NOWPAYMENTS', 'EPS']);
 
-async function createProviderInvoice(provider, { amount, currency, orderId, description }) {
+async function createProviderInvoice(provider, { amount, currency, orderId, description, user }) {
+  if (provider === 'EPS') {
+    const rate = await eps.getBdtRate();
+    const bdtAmount = eps.toBdt(amount, rate);
+    const merchantTransactionId = eps.newMerchantTransactionId();
+    const name = [user?.firstName, user?.lastName].filter(Boolean).join(' ') || (user?.username ? `@${user.username}` : '');
+    const inv = await eps.initializePayment({ merchantTransactionId, orderId, bdtAmount, productName: description, customer: { name } });
+    return {
+      uuid: inv.transactionId || merchantTransactionId,
+      url: inv.redirectUrl,
+      // BDT figure frozen on the order: verification compares against it.
+      extra: { paymentRef: merchantTransactionId, payCurrency: 'BDT', payAmount: String(bdtAmount) },
+      note: `EPS ৳${bdtAmount} (rate ${rate}) · merchantTransactionId ${merchantTransactionId}`,
+    };
+  }
   if (provider === 'NOWPAYMENTS') {
     const inv = await nowpayments.createInvoice({ amount, currency, orderId, description });
     return { uuid: inv.id, url: inv.invoice_url };
@@ -108,6 +124,7 @@ export async function createOrder({ user, product, quantity, provider = 'CRYPTOM
       currency: order.currency,
       orderId: invId,
       description: `${publicId} - ${quantity} x ${product.name}`,
+      user,
     });
   } catch (e) {
     logger.error({ err: e.message, order: publicId, provider }, 'invoice creation failed');
@@ -120,10 +137,10 @@ export async function createOrder({ user, product, quantity, provider = 'CRYPTOM
 
   const updated = await prisma.order.update({
     where: { id: order.id },
-    data: { invoiceUuid: invoice.uuid, payUrl: invoice.url },
+    data: { invoiceUuid: invoice.uuid, payUrl: invoice.url, ...invoice.extra },
     include: { items: true, user: true },
   });
-  await logEvent(order.id, 'invoice_created', `uuid=${invoice.uuid}`);
+  await logEvent(order.id, 'invoice_created', invoice.note || `uuid=${invoice.uuid}`);
 
   return { order: updated, payUrl: invoice.url };
 }
@@ -167,10 +184,12 @@ export async function createTopUpOrder({ user, amount, provider = 'CRYPTOMUS' })
       currency: order.currency,
       orderId: invId,
       description: `${publicId} - wallet top-up`,
+      user,
     });
   } catch (e) {
     logger.error({ err: e.message, order: publicId, provider }, 'top-up invoice failed');
     await prisma.order.update({ where: { id: order.id }, data: { status: 'FAILED' } });
+    await logEvent(order.id, 'note', `invoice creation failed: ${e.message}`);
     const err = new Error('Payment provider error');
     err.code = 'INVOICE_FAILED';
     throw err;
@@ -178,9 +197,9 @@ export async function createTopUpOrder({ user, amount, provider = 'CRYPTOMUS' })
 
   const updated = await prisma.order.update({
     where: { id: order.id },
-    data: { invoiceUuid: invoice.uuid, payUrl: invoice.url },
+    data: { invoiceUuid: invoice.uuid, payUrl: invoice.url, ...invoice.extra },
   });
-  await logEvent(order.id, 'invoice_created', `uuid=${invoice.uuid}`);
+  await logEvent(order.id, 'invoice_created', invoice.note || `uuid=${invoice.uuid}`);
   return { order: updated, payUrl: invoice.url };
 }
 
@@ -913,6 +932,7 @@ export async function reconcileOrder(order, opts = {}) {
   // never by an API call.
   if (config.manualMethodKeys.has(order.method)) return order.status;
   if (order.method === 'NOWPAYMENTS') return reconcileNowPayments(order, opts.paymentId, opts.signedIpn);
+  if (order.method === 'EPS') return reconcileEps(order);
   if (!order.invoiceUuid && !order.invoiceOrderId) return order.status;
   let info;
   try {
@@ -1019,6 +1039,69 @@ async function reconcileNowPayments(order, paymentId, signedIpn) {
   }
   if (nowpayments.FAILED_STATUSES.has(status)) return failPending(order, status);
   return order.status; // waiting / confirming
+}
+
+// EPS: read the transaction by our merchantTransactionId (stored in
+// paymentRef). Delivery only on Status "Success" for THIS transaction and at
+// least the BDT amount frozen on the order (payAmount). Failed/cancelled
+// attempts are left PENDING — expiry cleans them up, and a customer who
+// retries on the same EPS page can still succeed.
+// The return page, the bot's "Check" button and the poller can all fire at
+// once for the same order; only one may settle it.
+const epsInFlight = new Set();
+
+async function reconcileEps(order) {
+  if (!order.paymentRef) return order.status;
+  if (epsInFlight.has(order.id)) return order.status;
+  epsInFlight.add(order.id);
+  try {
+    // Re-read: the caller's copy may be stale (e.g. delivered a moment ago).
+    const fresh = await prisma.order.findUnique({ where: { id: order.id } });
+    return await reconcileEpsLocked(fresh || order);
+  } finally {
+    epsInFlight.delete(order.id);
+  }
+}
+
+async function reconcileEpsLocked(order) {
+  const mtid = order.paymentRef;
+  if (['DELIVERED', 'REFUNDED', 'CANCELLED', 'PAID'].includes(order.status)) return order.status;
+
+  let info;
+  try {
+    info = await eps.getTransaction(mtid);
+  } catch (e) {
+    logger.warn({ err: e.message, order: order.publicId }, 'reconcile: EPS status fetch failed');
+    return order.status;
+  }
+
+  const status = String(eps.field(info, 'Status') || '').trim().toLowerCase();
+  logger.debug({ order: order.publicId, status }, 'reconcile status (EPS)');
+  if (!eps.PAID_STATUSES.has(status)) return order.status;
+
+  const paid = Number(String(eps.field(info, 'TotalAmount') ?? '').replace(/,/g, ''));
+  const owed = Number(order.payAmount);
+  const reasons = [];
+  if (String(eps.field(info, 'MerchantTransactionId')) !== String(mtid)) reasons.push(`merchantTransactionId ${eps.field(info, 'MerchantTransactionId')} ≠ ${mtid}`);
+  if (order.payCurrency === 'BDT' && Number.isFinite(owed) && !(paid >= owed - 0.5)) reasons.push(`paid ৳${paid} < ৳${owed}`);
+  if (reasons.length) {
+    const problem = `EPS payment ${mtid} not accepted: ${reasons.join('; ')}`;
+    logger.warn({ order: order.publicId, problem }, 'EPS payment not accepted');
+    await noteOnce(order.id, problem);
+    return order.status;
+  }
+
+  const entity = eps.field(info, 'FinancialEntity');
+  const epsTx = eps.field(info, 'EpsTransactionId');
+  if (order.status === 'PENDING' || order.status === 'EXPIRED' || order.status === 'FAILED') {
+    await logEvent(order.id, 'payment_received', `EPS ৳${paid}${entity ? ` via ${entity}` : ''}${epsTx ? ` · EPS tx ${epsTx}` : ''}`);
+  }
+  await markPaidAndDeliver(order.id, {
+    payer_currency: 'BDT',
+    payer_amount: String(paid),
+    network: entity ? `EPS · ${entity}` : 'EPS',
+  });
+  return 'PAID';
 }
 
 async function failPending(order, status) {
