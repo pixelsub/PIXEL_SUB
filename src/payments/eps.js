@@ -87,7 +87,14 @@ export async function initializePayment({ merchantTransactionId, orderId, bdtAmo
   const d = config.eps.customerDefaults;
   // Our own id goes in the path, so the return page never depends on how EPS
   // names (or appends) its query parameters.
-  const returnUrl = (result) => `${config.publicUrl}/api/webhook/eps/return/${result}/${merchantTransactionId}`;
+  // EPS rejects URLs outside the merchant's registered domain, hence the
+  // EPS_RETURN_BASE_URL / EPS_RETURN_URL settings (see config.js).
+  const { returnBaseUrl, returnUrl: fixedReturnUrl } = config.eps;
+  const returnUrl = (result) => {
+    if (returnBaseUrl) return `${returnBaseUrl}/api/webhook/eps/return/${result}/${merchantTransactionId}`;
+    if (fixedReturnUrl) return `${fixedReturnUrl}${fixedReturnUrl.includes('?') ? '&' : '?'}eps=${result}`;
+    return `${config.publicUrl}/api/webhook/eps/return/${result}/${merchantTransactionId}`;
+  };
   const body = {
     merchantId,
     storeId,

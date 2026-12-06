@@ -102,7 +102,7 @@ async function startTopUp(ctx, amount, provider = 'CRYPTOMUS') {
       `💳 <b>Top Up ${money(num(order.amount))}</b>\n` +
       `🧾 <code>${escapeHtml(order.publicId)}</code>\n\n` +
       `🇧🇩 You pay: <b>${money(Number(order.payAmount), 'BDT')}</b>\n\n` +
-      `Tap <b>Pay Now</b> to pay with bKash, Nagad, Rocket, card or internet banking. Your balance updates <b>automatically</b> once the payment confirms. ⚡`,
+      `Tap <b>Pay Now</b> to pay with bKash, Nagad, Rocket, card or internet banking. Your balance updates <b>automatically</b> within a minute of paying — just come back to this chat. ⚡`,
       payKeyboard(order));
   }
   const text =

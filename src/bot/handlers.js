@@ -337,7 +337,7 @@ async function doCheckout(ctx, productId, qty, provider = 'CRYPTOMUS') {
       `${emojiHtml(product.emoji)} ${escapeHtml(product.name)} ×${qty}\n` +
       `💵 <b>Amount:</b> ${money(Number(order.payAmount), 'BDT')} <i>(${money(num(order.amount), order.currency)})</i>\n\n` +
       `💳 Tap <b>Pay Now</b> and pay with bKash, Nagad, Rocket, Upay, card or internet banking via EPS.\n\n` +
-      `🤖 Your payment is verified <b>automatically</b> and your items arrive here in seconds. ✅\n\n` +
+      `🤖 Your payment is verified <b>automatically</b> — after paying, just come back to this chat: your items arrive here within a minute. ✅\n\n` +
       `⏱️ This invoice expires in ${config.shop.orderExpiryMin} minutes.`;
     return smartSend(ctx, epsText, payKeyboard(order));
   }

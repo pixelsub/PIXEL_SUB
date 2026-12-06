@@ -100,6 +100,14 @@ const config = {
         ? 'https://sandboxpgapi.eps.com.bd/v1'
         : 'https://pgapi.eps.com.bd/v1')
     ).trim().replace(/\/+$/, ''),
+    // EPS only accepts return URLs on the merchant's registered domain
+    // (pixelsub.shop). Either:
+    //   EPS_RETURN_BASE_URL — an origin on that domain that routes to THIS app
+    //     (e.g. https://pay.pixelsub.shop) → customers see our return page; or
+    //   EPS_RETURN_URL — any page on that domain (e.g. https://pixelsub.shop);
+    //     customers land there and the poller confirms the payment.
+    returnBaseUrl: (process.env.EPS_RETURN_BASE_URL || '').trim().replace(/\/+$/, ''),
+    returnUrl: (process.env.EPS_RETURN_URL || '').trim(),
     // USDT → BDT rate used until an admin changes it in the dashboard.
     defaultRate: float('EPS_USDT_BDT_RATE', 128) || 128,
     // 1 = Web, 2 = Android, 3 = iOS (EPS guide).
