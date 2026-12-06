@@ -34,7 +34,28 @@ export async function logEvent(orderId, type, message = '') {
 // for EPS, extra order fields to store).
 export const INVOICE_PROVIDERS = new Set(['CRYPTOMUS', 'NOWPAYMENTS', 'EPS']);
 
-async function createProviderInvoice(provider, { amount, currency, orderId, description, user }) {
+// EPS failures are reported to admins (throttled): the reason is otherwise
+// only visible in server logs.
+let lastEpsAlert = 0;
+async function alertEpsFailure(message) {
+  if (Date.now() - lastEpsAlert < 10 * 60 * 1000) return;
+  lastEpsAlert = Date.now();
+  await notifyAdmins(
+    `⚠️ <b>EPS payment could not be created</b>\n\n<code>${escapeHtml(String(message).slice(0, 700))}</code>\n\n` +
+    `API: <code>${escapeHtml(config.eps.apiBase)}</code> (${config.eps.env})`
+  ).catch(() => {});
+}
+
+async function createProviderInvoice(provider, args) {
+  try {
+    return await createProviderInvoiceInner(provider, args);
+  } catch (e) {
+    if (provider === 'EPS') await alertEpsFailure(e.message);
+    throw e;
+  }
+}
+
+async function createProviderInvoiceInner(provider, { amount, currency, orderId, description, user }) {
   if (provider === 'EPS') {
     const rate = await eps.getBdtRate();
     const bdtAmount = eps.toBdt(amount, rate);

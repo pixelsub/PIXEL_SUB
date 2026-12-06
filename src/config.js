@@ -91,8 +91,15 @@ const config = {
     hashKey: required('EPS_HASH_KEY'),
     merchantId: required('EPS_MERCHANT_ID'),
     storeId: required('EPS_STORE_ID'),
-    // Sandbox: https://sandboxpgapi.eps.com.bd/v1
-    apiBase: (process.env.EPS_API_BASE || 'https://pgapi.eps.com.bd/v1').trim().replace(/\/+$/, ''),
+    // EPS_ENV=sandbox (or test/demo/dev) → sandbox API; anything else → live.
+    // EPS_API_BASE, when set, overrides both.
+    env: /^(sandbox|test|demo|dev|development)$/i.test((process.env.EPS_ENV || '').trim()) ? 'sandbox' : 'live',
+    apiBase: (
+      process.env.EPS_API_BASE ||
+      (/^(sandbox|test|demo|dev|development)$/i.test((process.env.EPS_ENV || '').trim())
+        ? 'https://sandboxpgapi.eps.com.bd/v1'
+        : 'https://pgapi.eps.com.bd/v1')
+    ).trim().replace(/\/+$/, ''),
     // USDT → BDT rate used until an admin changes it in the dashboard.
     defaultRate: float('EPS_USDT_BDT_RATE', 128) || 128,
     // 1 = Web, 2 = Android, 3 = iOS (EPS guide).
