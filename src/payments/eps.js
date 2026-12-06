@@ -33,8 +33,17 @@ export function xHash(value) {
 
 let cachedToken = null; // { token, expiresAt }
 
+// Origin of the merchant's registered site (from the return URL settings).
+// Sent as Origin/Referer too: EPS checks requests against that domain.
+function merchantOrigin() {
+  const u = config.eps.returnBaseUrl || config.eps.returnUrl;
+  try { return u ? new URL(u).origin : null; } catch { return null; }
+}
+
 async function call(method, path, { hashOf, body, auth = true } = {}) {
   const headers = { 'x-hash': xHash(hashOf) };
+  const origin = merchantOrigin();
+  if (origin) { headers.Origin = origin; headers.Referer = `${origin}/`; }
   if (body) headers['Content-Type'] = 'application/json';
   if (auth) headers.Authorization = `Bearer ${await getToken()}`;
   const res = await fetch(`${apiBase}${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined });
@@ -125,7 +134,14 @@ export async function initializePayment({ merchantTransactionId, orderId, bdtAmo
     valueA: orderId,
   };
   logger.info({ orderId, merchantTransactionId, bdtAmount }, 'Creating EPS payment');
-  const json = await call('POST', '/EPSEngine/InitializeEPS', { hashOf: merchantTransactionId, body });
+  let json;
+  try {
+    json = await call('POST', '/EPSEngine/InitializeEPS', { hashOf: merchantTransactionId, body });
+  } catch (e) {
+    // Show what we sent: "Domain mismatch" errors are about these URLs.
+    e.message += ` [successUrl=${body.successUrl}]`;
+    throw e;
+  }
   const redirectUrl = json.RedirectURL || json.redirectURL || json.redirectUrl;
   const transactionId = json.TransactionId || json.transactionId;
   if (!redirectUrl) throw new Error(`EPS InitializeEPS failed: ${json.ErrorMessage || json.errorMessage || json.ErrorCode || 'no RedirectURL'}`);
