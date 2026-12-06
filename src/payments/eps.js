@@ -101,7 +101,11 @@ export async function initializePayment({ merchantTransactionId, orderId, bdtAmo
   const { returnBaseUrl, returnUrl: fixedReturnUrl } = config.eps;
   const returnUrl = (result) => {
     if (returnBaseUrl) return `${returnBaseUrl}/api/webhook/eps/return/${result}/${merchantTransactionId}`;
-    if (fixedReturnUrl) return `${fixedReturnUrl}${fixedReturnUrl.includes('?') ? '&' : '?'}eps=${result}`;
+    // Sent exactly as normalised ("https://pixelsub.shop/"), no query added:
+    // EPS rejected "https://pixelsub.shop?eps=success" as a domain mismatch.
+    if (fixedReturnUrl) {
+      try { return new URL(fixedReturnUrl).toString(); } catch { return fixedReturnUrl; }
+    }
     return `${config.publicUrl}/api/webhook/eps/return/${result}/${merchantTransactionId}`;
   };
   const body = {
