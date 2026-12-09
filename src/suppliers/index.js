@@ -7,6 +7,7 @@ import { brandEmoji } from '../emoji.js';
 import * as tokopremium from './tokopremium.js';
 import * as ventebot from './ventebot.js';
 import * as hangout from './hangout.js';
+import * as qcst from './qcst.js';
 import { announceRestocks } from '../services/restock.js';
 
 export { SupplierError } from './tokopremium.js';
@@ -15,6 +16,8 @@ export const CONNECTORS = {
   ventebot: { label: 'VenteBot', defaultBaseUrl: 'https://batman.sarl/api/reseller', defaultCurrency: 'USD', client: ventebot },
   tokopremium: { label: 'TokoPremium', defaultBaseUrl: 'https://api.tokopremium.digital/api/v1', defaultCurrency: 'IDR', client: tokopremium },
   hangout: { label: 'Hangout', defaultBaseUrl: 'https://hangoutapi.tg-tools.shop/api/v1', defaultCurrency: 'USD', client: hangout },
+  // Currency USD → USDT wallet; set VND to buy from the VND wallet instead.
+  qcst: { label: 'QCST', defaultBaseUrl: 'https://api.qcst.tech', defaultCurrency: 'USD', client: qcst },
 };
 
 function connectorFor(supplier) {
