@@ -40,7 +40,7 @@ function merchantOrigin() {
   try { return u ? new URL(u).origin : null; } catch { return null; }
 }
 
-async function call(method, path, { hashOf, body, auth = true } = {}) {
+async function call(method, path, { hashOf, body, auth = true, retried = false } = {}) {
   const headers = { 'x-hash': xHash(hashOf) };
   const origin = merchantOrigin();
   if (origin) { headers.Origin = origin; headers.Referer = `${origin}/`; }
@@ -48,6 +48,14 @@ async function call(method, path, { hashOf, body, auth = true } = {}) {
   if (auth) headers.Authorization = `Bearer ${await getToken()}`;
   const res = await fetch(`${apiBase}${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined });
   const text = await res.text();
+  // An expired/invalid bearer token makes EPS answer 401/403 — or a bare 404
+  // with an empty body on /EPSEngine/*. Drop the cached token and retry once
+  // with a fresh one before giving up.
+  if (auth && !retried && (res.status === 401 || res.status === 403 || (res.status === 404 && !text.trim()))) {
+    logger.warn({ path, status: res.status }, 'EPS rejected the cached token; retrying with a fresh one');
+    cachedToken = null;
+    return call(method, path, { hashOf, body, auth, retried: true });
+  }
   let json;
   try {
     json = JSON.parse(text);
@@ -65,9 +73,12 @@ async function getToken() {
   if (cachedToken && cachedToken.expiresAt - Date.now() > 60_000) return cachedToken.token;
   const json = await call('POST', '/Auth/GetToken', { hashOf: username, body: { userName: username, password }, auth: false });
   if (!json.token) throw new Error(`EPS GetToken failed: ${json.errorMessage || json.errorCode || 'no token'}`);
-  // expireDate has no zone; fall back to 30 minutes if it can't be read.
+  // expireDate has no zone (EPS means Bangladesh time, but Date.parse reads it
+  // in the server's zone — on a UTC server that's 6 h too late, so we kept
+  // using a dead token). Never cache longer than 20 minutes.
   const exp = Date.parse(json.expireDate);
-  cachedToken = { token: json.token, expiresAt: Number.isFinite(exp) ? Math.min(exp, Date.now() + 6 * 3600_000) : Date.now() + 30 * 60_000 };
+  const cap = Date.now() + 20 * 60_000;
+  cachedToken = { token: json.token, expiresAt: Number.isFinite(exp) ? Math.min(exp, cap) : cap };
   return cachedToken.token;
 }
 
