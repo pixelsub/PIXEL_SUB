@@ -23,7 +23,26 @@ import { getSetting } from '../services/settings.js';
 // figure is frozen on the order when the invoice is made, so a later rate
 // change never affects an open payment.
 
-const { username, password, hashKey, merchantId, storeId, apiBase } = config.eps;
+const { username, password, hashKey, merchantId, storeId, apiBase, bridgeUrl, bridgeSecret } = config.eps;
+
+// When the bridge is set, payments go through the website (see config.js).
+const useBridge = Boolean(bridgeUrl && bridgeSecret);
+
+async function bridge(method, path, body) {
+  const res = await fetch(`${bridgeUrl}${path}`, {
+    method,
+    headers: { 'x-bot-secret': bridgeSecret, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(30_000),
+  });
+  const text = await res.text();
+  let json;
+  try { json = JSON.parse(text); } catch {
+    throw new Error(`EPS bridge ${path} returned non-JSON (${res.status}): ${text.slice(0, 200)}`);
+  }
+  if (!res.ok) throw new Error(`EPS bridge ${path} error (${res.status}): ${json.error || text.slice(0, 200)}`);
+  return json;
+}
 
 export const PAID_STATUSES = new Set(['success']);
 
@@ -66,7 +85,10 @@ async function getToken() {
   const json = await call('POST', '/Auth/GetToken', { hashOf: username, body: { userName: username, password }, auth: false });
   if (!json.token) throw new Error(`EPS GetToken failed: ${json.errorMessage || json.errorCode || 'no token'}`);
   // expireDate has no zone; fall back to 30 minutes if it can't be read.
-  const exp = Date.parse(json.expireDate);
+  // EPS sends Bangladesh time without a zone; read as UTC it would look 6h
+  // later than it is, and an expired token would be reused for hours.
+  const raw = String(json.expireDate || '');
+  const exp = Date.parse(/(Z|[+-]\d\d:?\d\d)$/.test(raw) ? raw : `${raw}+06:00`);
   cachedToken = { token: json.token, expiresAt: Number.isFinite(exp) ? Math.min(exp, Date.now() + 6 * 3600_000) : Date.now() + 30 * 60_000 };
   return cachedToken.token;
 }
@@ -137,11 +159,20 @@ export async function initializePayment({ merchantTransactionId, orderId, bdtAmo
     productCategory: 'Digital',
     valueA: orderId,
   };
-  logger.info({ orderId, merchantTransactionId, bdtAmount }, 'Creating EPS payment');
+  logger.info({ orderId, merchantTransactionId, bdtAmount, bridge: useBridge }, 'Creating EPS payment');
+  if (useBridge) {
+    const r = await bridge('POST', '/api/bot-eps/initialize', {
+      merchantTransactionId, orderId, bdtAmount, productName: body.productName,
+      customer: { name: body.customerName, email: customer.email, phone: customer.phone },
+    });
+    if (!r.redirectUrl) throw new Error('EPS bridge returned no payment link');
+    return { transactionId: r.transactionId ? String(r.transactionId) : null, redirectUrl: r.redirectUrl };
+  }
   let json;
   try {
     json = await call('POST', '/EPSEngine/InitializeEPS', { hashOf: merchantTransactionId, body });
   } catch (e) {
+    cachedToken = null; // a stale token is a common cause; fetch a fresh one next time
     // Show what we sent: "Domain mismatch" errors are about these URLs.
     e.message += ` [successUrl=${body.successUrl}]`;
     throw e;
@@ -154,6 +185,7 @@ export async function initializePayment({ merchantTransactionId, orderId, bdtAmo
 
 /** Authoritative status of a payment, looked up by our merchantTransactionId. */
 export async function getTransaction(merchantTransactionId) {
+  if (useBridge) return bridge('GET', `/api/bot-eps/status/${encodeURIComponent(merchantTransactionId)}`);
   const q = `merchantTransactionId=${encodeURIComponent(merchantTransactionId)}`;
   return call('GET', `/EPSEngine/CheckMerchantTransactionStatus?${q}`, { hashOf: merchantTransactionId });
 }
@@ -164,7 +196,7 @@ export function field(info, name) {
 }
 
 export function isConfigured() {
-  return Boolean(username && password && hashKey && merchantId && storeId);
+  return useBridge || Boolean(username && password && hashKey && merchantId && storeId);
 }
 
 /** May customers start NEW EPS payments (credentials set and admin switch on)? */

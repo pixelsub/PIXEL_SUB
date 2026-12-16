@@ -108,6 +108,12 @@ const config = {
     //     customers land there and the poller confirms the payment.
     returnBaseUrl: (process.env.EPS_RETURN_BASE_URL || '').trim().replace(/\/+$/, ''),
     returnUrl: (process.env.EPS_RETURN_URL || '').trim(),
+    // Bridge through the website (it is on EPS's registered domain). When both
+    // are set, the bot never calls EPS directly:
+    //   EPS_BRIDGE_URL    — the website, e.g. https://pixelsub.shop
+    //   EPS_BRIDGE_SECRET — same value as BOT_EPS_SECRET on the website
+    bridgeUrl: (process.env.EPS_BRIDGE_URL || '').trim().replace(/\/+$/, ''),
+    bridgeSecret: (process.env.EPS_BRIDGE_SECRET || '').trim(),
     // USDT → BDT rate used until an admin changes it in the dashboard.
     defaultRate: float('EPS_USDT_BDT_RATE', 128) || 128,
     // 1 = Web, 2 = Android, 3 = iOS (EPS guide).
