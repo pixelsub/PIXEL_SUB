@@ -14,7 +14,7 @@ import {
 const router = express.Router();
 router.use(requireAuth);
 
-const KEYS = ['channel_id', 'channel_daily_enabled', 'channel_daily_time', 'channel_daily_show_soldout', 'channel_new_enabled', 'channel_daily_header', 'channel_footer'];
+const KEYS = ['channel_id', 'channel_daily_enabled', 'channel_daily_time', 'channel_daily_show_soldout', 'channel_new_enabled', 'channel_daily_header', 'channel_footer', 'channel_website_url'];
 
 function fail(res, e) {
   const status = { bad_request: 400, not_found: 404, no_channel: 400, no_bot: 400, empty: 400, not_member: 400, duplicate: 409 }[e.code] || 502;
@@ -129,7 +129,14 @@ router.post('/post/custom', async (req, res) => {
   });
   if (recent) return res.status(409).json({ error: 'This message was just posted — wait 30 seconds to post it again.' });
   try {
-    res.json({ ok: true, post: await postCustom({ text: b.text, shopButton: Boolean(b.shopButton), buttonText: b.buttonText, buttonUrl: b.buttonUrl, createdBy: req.admin?.username || 'admin' }) });
+    const websiteUrl = String(b.websiteUrl || '').trim();
+    const post = await postCustom({
+      text: b.text, shopButton: Boolean(b.shopButton), websiteButton: Boolean(b.websiteButton), websiteUrl,
+      buttonText: b.buttonText, buttonUrl: b.buttonUrl, createdBy: req.admin?.username || 'admin',
+    });
+    // Remember the website link for next time.
+    if (b.websiteButton && websiteUrl) await setSettings({ channel_website_url: websiteUrl.slice(0, 300) });
+    res.json({ ok: true, post });
   } catch (e) { fail(res, e); }
 });
 

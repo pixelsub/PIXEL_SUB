@@ -291,7 +291,9 @@ export async function postSoldOut(productId, { createdBy = 'admin' } = {}) {
   return publish({ kind: 'sold_out', productIds: [p.id], text, keyboard: await shopKeyboard('shop', '🛍 Browse the shop'), createdBy });
 }
 
-export async function postCustom({ text, shopButton = false, buttonText = '', buttonUrl = '', createdBy = 'admin' }) {
+export const DEFAULT_WEBSITE_URL = 'https://pixelsub.shop';
+
+export async function postCustom({ text, shopButton = false, websiteButton = false, websiteUrl = '', buttonText = '', buttonUrl = '', createdBy = 'admin' }) {
   const body = String(text || '').trim();
   if (!body) throw new ChannelError('Message text is required', 'bad_request');
   if (body.length > 4000) throw new ChannelError('Message is too long (max 4000 characters)', 'bad_request');
@@ -302,9 +304,16 @@ export async function postCustom({ text, shopButton = false, buttonText = '', bu
     kb.url(String(buttonText).slice(0, 60), buttonUrl).row();
     hasButton = true;
   }
+  // "Order Now" (bot) and "Website" sit side by side on one row.
   if (shopButton) {
     const url = await shopUrl('shop');
-    if (url) { kb.url('🛒 Shop Now', url); hasButton = true; }
+    if (url) { kb.url('🤖 Order Now', url); hasButton = true; }
+  }
+  if (websiteButton) {
+    const site = String(websiteUrl || (await getSetting('channel_website_url')) || DEFAULT_WEBSITE_URL).trim();
+    if (!/^https?:\/\//i.test(site)) throw new ChannelError('Website link must start with https://', 'bad_request');
+    kb.url('🌐 Website', site);
+    hasButton = true;
   }
   return publish({ kind: 'custom', text: body, keyboard: hasButton ? kb : undefined, createdBy });
 }

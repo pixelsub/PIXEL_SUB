@@ -1077,7 +1077,10 @@ const Views = (() => {
     customBtn.onclick = () => run(customBtn, async () => {
       const text = f('ch-text').value.trim();
       if (!text) return toast('Write a message first', 'bad');
-      await API.post('/channel/post/custom', { text, shopButton: f('ch-shopbtn').checked, buttonText: f('ch-btext').value.trim(), buttonUrl: f('ch-burl').value.trim() });
+      await API.post('/channel/post/custom', {
+        text, shopButton: f('ch-shopbtn').checked, websiteButton: f('ch-webbtn').checked, websiteUrl: f('ch-wurl').value.trim(),
+        buttonText: f('ch-btext').value.trim(), buttonUrl: f('ch-burl').value.trim(),
+      });
       toast('Message posted'); f('ch-text').value = ''; channel();
     });
 
@@ -1096,7 +1099,9 @@ const Views = (() => {
       el('h3', { style: 'font-family:var(--font-head);margin:18px 0 8px;font-size:15px', text: 'Custom message' }),
       el('textarea', { id: 'ch-text', placeholder: 'Announcement… HTML allowed: <b>bold</b>, <i>italic</i>, <a href="https://…">link</a>', style: 'min-height:110px' }),
       el('div', { class: 'form-grid', style: 'margin-top:8px' }, [
-        field('Add “🛒 Shop Now” button', sw('ch-shopbtn', true)),
+        field('Add “🤖 Order Now” (bot) button', sw('ch-shopbtn', true)),
+        field('Add “🌐 Website” button', sw('ch-webbtn', true)),
+        field('Website link', `<input id="ch-wurl" placeholder="https://pixelsub.shop" value="${String(s.channel_website_url || 'https://pixelsub.shop').replace(/"/g, '&quot;')}" />`, true),
         field('Extra button text (optional)', `<input id="ch-btext" placeholder="e.g. Join group" />`),
         field('Extra button link', `<input id="ch-burl" placeholder="https://…" />`, true),
       ]),
