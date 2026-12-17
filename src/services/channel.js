@@ -291,7 +291,7 @@ export async function postSoldOut(productId, { createdBy = 'admin' } = {}) {
   return publish({ kind: 'sold_out', productIds: [p.id], text, keyboard: await shopKeyboard('shop', '🛍 Browse the shop'), createdBy });
 }
 
-export const DEFAULT_WEBSITE_URL = 'https://pixelsub.shop';
+export const DEFAULT_WEBSITE_URL = 'https://reseller.pixelsub.shop';
 
 export async function postCustom({ text, shopButton = false, websiteButton = false, websiteUrl = '', buttonText = '', buttonUrl = '', createdBy = 'admin' }) {
   const body = String(text || '').trim();

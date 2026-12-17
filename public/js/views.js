@@ -1101,7 +1101,7 @@ const Views = (() => {
       el('div', { class: 'form-grid', style: 'margin-top:8px' }, [
         field('Add “🤖 Order Now” (bot) button', sw('ch-shopbtn', true)),
         field('Add “🌐 Website” button', sw('ch-webbtn', true)),
-        field('Website link', `<input id="ch-wurl" placeholder="https://pixelsub.shop" value="${String(s.channel_website_url || 'https://pixelsub.shop').replace(/"/g, '&quot;')}" />`, true),
+        field('Website link', `<input id="ch-wurl" placeholder="https://reseller.pixelsub.shop" value="${String(s.channel_website_url || 'https://reseller.pixelsub.shop').replace(/"/g, '&quot;')}" />`, true),
         field('Extra button text (optional)', `<input id="ch-btext" placeholder="e.g. Join group" />`),
         field('Extra button link', `<input id="ch-burl" placeholder="https://…" />`, true),
       ]),
