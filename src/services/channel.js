@@ -291,10 +291,26 @@ export async function postSoldOut(productId, { createdBy = 'admin' } = {}) {
   return publish({ kind: 'sold_out', productIds: [p.id], text, keyboard: await shopKeyboard('shop', '🛍 Browse the shop'), createdBy });
 }
 
+// Easy formatting for custom announcements (HTML still works as before):
+//   **text**        → bold
+//   lines with ">"  → one quote box (Telegram <blockquote>)
+export function formatAnnouncement(text) {
+  const out = [];
+  let quote = [];
+  const flush = () => { if (quote.length) { out.push(`<blockquote>${quote.join('\n')}</blockquote>`); quote = []; } };
+  for (const line of String(text || '').replace(/\r\n?/g, '\n').split('\n')) {
+    const m = /^\s*>\s?(.*)$/.exec(line);
+    if (m) quote.push(m[1]);
+    else { flush(); out.push(line); }
+  }
+  flush();
+  return out.join('\n').replace(/\*\*([^*\n][^\n]*?)\*\*/g, '<b>$1</b>');
+}
+
 export const DEFAULT_WEBSITE_URL = 'https://reseller.pixelsub.shop';
 
 export async function postCustom({ text, shopButton = false, websiteButton = false, websiteUrl = '', buttonText = '', buttonUrl = '', createdBy = 'admin' }) {
-  const body = String(text || '').trim();
+  const body = formatAnnouncement(String(text || '').trim()).trim();
   if (!body) throw new ChannelError('Message text is required', 'bad_request');
   if (body.length > 4000) throw new ChannelError('Message is too long (max 4000 characters)', 'bad_request');
   const kb = new InlineKeyboard();

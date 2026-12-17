@@ -8,7 +8,7 @@ import { getAllSettings, setSettings } from '../../services/settings.js';
 import { STOCK_COUNT, stockOf } from '../../services/stock.js';
 import {
   normalizeChannelId, testConnection, postTestMessage, postDailyStock, postProduct,
-  postPriceUpdate, postSoldOut, postCustom, deletePost, schedulerStatus, buildDailyStock,
+  postPriceUpdate, postSoldOut, postCustom, formatAnnouncement, deletePost, schedulerStatus, buildDailyStock,
 } from '../../services/channel.js';
 
 const router = express.Router();
@@ -125,7 +125,7 @@ router.post('/post/product', async (req, res) => {
 router.post('/post/custom', async (req, res) => {
   const b = req.body || {};
   const recent = await prisma.channelPost.findFirst({
-    where: { kind: 'custom', status: { in: ['pending', 'sent'] }, preview: String(b.text || '').trim().slice(0, 300), createdAt: { gte: new Date(Date.now() - 30_000) } },
+    where: { kind: 'custom', status: { in: ['pending', 'sent'] }, preview: formatAnnouncement(String(b.text || '').trim()).trim().slice(0, 300), createdAt: { gte: new Date(Date.now() - 30_000) } },
   });
   if (recent) return res.status(409).json({ error: 'This message was just posted — wait 30 seconds to post it again.' });
   try {

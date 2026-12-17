@@ -1073,6 +1073,82 @@ const Views = (() => {
       toast('Posted to the channel'); f('ch-old').value = ''; channel();
     });
 
+    // ---------- custom message: easy formatting + live preview ----------
+    // Same rules as formatAnnouncement() on the server: **bold**, ">" lines → quote box.
+    const fmtAnnouncement = (text) => {
+      const out = []; let quote = [];
+      const flush = () => { if (quote.length) { out.push(`<blockquote>${quote.join('\n')}</blockquote>`); quote = []; } };
+      for (const line of String(text || '').replace(/\r\n?/g, '\n').split('\n')) {
+        const m = /^\s*>\s?(.*)$/.exec(line);
+        if (m) quote.push(m[1]); else { flush(); out.push(line); }
+      }
+      flush();
+      return out.join('\n').replace(/\*\*([^*\n][^\n]*?)\*\*/g, '<b>$1</b>');
+    };
+    const ANN_TEMPLATE = [
+      '🎁 **YOUR TITLE HERE**',
+      '',
+      'Hello everyone,',
+      '',
+      '🛍 **Main news** in one or two short sentences.',
+      '',
+      '> ✅ First benefit',
+      '> ⚡ Second benefit',
+      '> 💰 Third benefit',
+      '',
+      '💰 **How it works:** explain it simply.',
+      '',
+      '⚡ **Order now:** tap a button below.',
+      '',
+      'ℹ️ Extra note or price info.',
+      '',
+      '💬 Questions: @yoursupport',
+    ].join('\n');
+
+    // Telegram-like preview. Only Telegram's own tags are kept; everything else shows as text.
+    const OK_TAGS = new Set(['B', 'STRONG', 'I', 'EM', 'U', 'INS', 'S', 'DEL', 'STRIKE', 'A', 'BLOCKQUOTE', 'CODE', 'PRE', 'TG-EMOJI', 'TG-SPOILER']);
+    const STYLE = { BLOCKQUOTE: 'display:block;border-left:3px solid #4caf50;background:rgba(76,175,80,.14);padding:6px 10px;border-radius:6px;margin:0', A: 'color:#6ab3f3', CODE: 'font-family:monospace' };
+    const copySafe = (src, dst) => {
+      for (const n of Array.from(src.childNodes)) {
+        if (n.nodeType === 3) { dst.appendChild(document.createTextNode(n.textContent)); continue; }
+        if (n.nodeType !== 1) continue;
+        if (!OK_TAGS.has(n.tagName)) { copySafe(n, dst); continue; }
+        const tag = n.tagName === 'TG-EMOJI' || n.tagName === 'TG-SPOILER' ? 'span' : n.tagName.toLowerCase();
+        const e = document.createElement(tag);
+        if (STYLE[n.tagName]) e.setAttribute('style', STYLE[n.tagName]);
+        copySafe(n, e); dst.appendChild(e);
+      }
+    };
+    const previewBox = el('div', { style: 'white-space:pre-wrap;background:#212d3b;color:#fff;border-radius:12px;padding:12px 14px;font-size:14px;line-height:1.45;min-height:40px' });
+    const previewBtns = el('div', { style: 'display:flex;gap:6px;margin-top:6px' });
+    const renderPreview = () => {
+      const tpl = document.createElement('template');
+      tpl.innerHTML = fmtAnnouncement(f('ch-text').value.trim()) || '<i>Preview appears here…</i>';
+      previewBox.replaceChildren(); copySafe(tpl.content, previewBox);
+      const labels = [];
+      if (f('ch-shopbtn')?.checked) labels.push('🤖 Order Now');
+      if (f('ch-webbtn')?.checked) labels.push('🌐 Website');
+      previewBtns.replaceChildren(...labels.map((t) => el('div', { text: t, style: 'flex:1;text-align:center;background:#2b5278;color:#fff;border-radius:8px;padding:8px 4px;font-size:13px' })));
+    };
+    const edit = (fn) => { const ta = f('ch-text'); fn(ta); ta.focus(); renderPreview(); };
+    const boldBtn = el('button', { class: 'btn btn-ghost', type: 'button', html: '<b>B</b> Bold' });
+    boldBtn.onclick = () => edit((ta) => {
+      const a = ta.selectionStart, b = ta.selectionEnd, sel = ta.value.slice(a, b) || 'bold text';
+      ta.setRangeText(`**${sel}**`, a, b, 'end');
+    });
+    const quoteBtn = el('button', { class: 'btn btn-ghost', type: 'button', text: '❝ Quote box' });
+    quoteBtn.onclick = () => edit((ta) => {
+      const v = ta.value; const a = v.lastIndexOf('\n', ta.selectionStart - 1) + 1;
+      let b = v.indexOf('\n', Math.max(ta.selectionEnd - 1, a)); if (b === -1) b = v.length;
+      const block = v.slice(a, b) || 'Your line';
+      ta.setRangeText(block.split('\n').map((l) => (/^\s*>/.test(l) ? l : `> ${l}`)).join('\n'), a, b, 'end');
+    });
+    const tplBtn = el('button', { class: 'btn btn-ghost', type: 'button', text: '📋 Template' });
+    tplBtn.onclick = () => edit((ta) => {
+      if (ta.value.trim() && !window.confirm('Replace your text with the template?')) return;
+      ta.value = ANN_TEMPLATE;
+    });
+
     const customBtn = el('button', { class: 'btn btn-primary', text: 'Post message' });
     customBtn.onclick = () => run(customBtn, async () => {
       const text = f('ch-text').value.trim();
@@ -1081,7 +1157,7 @@ const Views = (() => {
         text, shopButton: f('ch-shopbtn').checked, websiteButton: f('ch-webbtn').checked, websiteUrl: f('ch-wurl').value.trim(),
         buttonText: f('ch-btext').value.trim(), buttonUrl: f('ch-burl').value.trim(),
       });
-      toast('Message posted'); f('ch-text').value = ''; channel();
+      toast('Message posted'); f('ch-text').value = ''; renderPreview(); channel();
     });
 
     const manualCard = el('div', { class: 'card' }, [
@@ -1097,7 +1173,10 @@ const Views = (() => {
         : emptyState('🏷️', 'No products yet'),
       prods.products.length ? el('div', { style: 'margin-top:8px' }, [prodBtn]) : null,
       el('h3', { style: 'font-family:var(--font-head);margin:18px 0 8px;font-size:15px', text: 'Custom message' }),
-      el('textarea', { id: 'ch-text', placeholder: 'Announcement… HTML allowed: <b>bold</b>, <i>italic</i>, <a href="https://…">link</a>', style: 'min-height:110px' }),
+      el('div', { class: 'row-flex', style: 'gap:6px;flex-wrap:wrap;margin-bottom:6px' }, [boldBtn, quoteBtn, tplBtn]),
+      el('textarea', { id: 'ch-text', oninput: renderPreview, placeholder: 'Announcement…  **bold**  ·  start a line with > for a quote box  ·  HTML also works', style: 'min-height:160px' }),
+      el('div', { class: 'hint', style: 'margin:6px 0 4px', text: 'Preview (premium emoji show after posting)' }),
+      previewBox, previewBtns,
       el('div', { class: 'form-grid', style: 'margin-top:8px' }, [
         field('Add “🤖 Order Now” (bot) button', sw('ch-shopbtn', true)),
         field('Add “🌐 Website” button', sw('ch-webbtn', true)),
@@ -1139,6 +1218,8 @@ const Views = (() => {
       el('div', { class: 'grid cols-2' }, [settingsCard, manualCard]),
       el('div', { class: 'card', style: 'margin-top:18px' }, [el('div', { class: 'card-head' }, [el('h3', { text: '🗂 Post history' }), el('div', { class: 'sub', text: 'Last 40 posts' })]), histBody]),
     ]));
+    ['ch-shopbtn', 'ch-webbtn'].forEach((id) => f(id)?.addEventListener('change', renderPreview));
+    renderPreview();
   }
 
   // ============================ SUPPLIERS ============================
