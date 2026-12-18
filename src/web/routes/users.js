@@ -42,7 +42,8 @@ router.get('/', async (req, res) => {
     prisma.user.count({ where }),
     prisma.user.findMany({
       where,
-      orderBy: { createdAt: 'desc' },
+      // Highest wallet balance first; equal balances newest first.
+      orderBy: [{ balance: 'desc' }, { createdAt: 'desc' }],
       skip: (page - 1) * pageSize,
       take: pageSize,
       include: { _count: { select: { orders: true } } },
