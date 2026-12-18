@@ -245,7 +245,7 @@ export async function postDailyStock({ createdBy = 'auto', dedupeKey = null } = 
     if (dedupeKey) await prisma.channelPost.create({ data: { kind: 'daily_stock', dedupeKey, chatId: await channelId(), status: 'skipped', error: 'No products in stock', createdBy } }).catch(() => {});
     throw new ChannelError('No products to post — nothing is in stock.', 'empty');
   }
-  return publish({ kind: 'daily_stock', dedupeKey, text, keyboard: await shopKeyboard('shop'), createdBy });
+  return publish({ kind: 'daily_stock', dedupeKey, text, keyboard: await orderAndWebsiteKeyboard('shop'), createdBy });
 }
 
 // Weekly-reward winners announcement (built by services/weekly_rewards.js).
@@ -308,6 +308,18 @@ export function formatAnnouncement(text) {
 }
 
 export const DEFAULT_WEBSITE_URL = 'https://reseller.pixelsub.shop';
+
+// "🤖 Order Now" (bot) + "🌐 Website" side by side — same as custom posts.
+// Falls back to bot-only (or nothing) when a link is missing/invalid.
+async function orderAndWebsiteKeyboard(payload = 'shop') {
+  const kb = new InlineKeyboard();
+  let has = false;
+  const botLink = await shopUrl(payload);
+  if (botLink) { kb.url('🤖 Order Now', botLink); has = true; }
+  const site = String((await getSetting('channel_website_url')) || DEFAULT_WEBSITE_URL).trim();
+  if (/^https?:\/\//i.test(site)) { kb.url('🌐 Website', site); has = true; }
+  return has ? kb : undefined;
+}
 
 export async function postCustom({ text, shopButton = false, websiteButton = false, websiteUrl = '', buttonText = '', buttonUrl = '', createdBy = 'admin' }) {
   const body = formatAnnouncement(String(text || '').trim()).trim();
