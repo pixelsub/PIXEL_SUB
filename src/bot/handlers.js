@@ -101,7 +101,7 @@ async function showMainMenu(ctx) {
   const shopName = await getSetting('shop_name');
   const welcome = render(await getSetting('welcome_message'), { shop_name: shopName });
   const tenant = currentTenant();
-  if (tenant) return smartSend(ctx, welcome, mainMenuKeyboard(false), { previewUrl: resellerLogoUrl(tenant) });
+  if (tenant) return smartSend(ctx, welcome, mainMenuKeyboard(false, { owner: Boolean(ctx.isResellerOwner) }), { previewUrl: resellerLogoUrl(tenant) });
   await smartSend(ctx, welcome, mainMenuKeyboard(false, { referral: await isReferralProgramEnabled() }));
 }
 

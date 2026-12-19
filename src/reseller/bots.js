@@ -98,6 +98,7 @@ function buildBot(row, token) {
     ctx.isAdmin = false;
     ctx.tenant = entry.tenant;
     const isOwner = String(ctx.from?.id) === String(entry.tenant.ownerTelegramId);
+    ctx.isResellerOwner = isOwner; // owner sees an Admin Panel button in the menu
     // Monthly fee unpaid past the grace period: closed for customers. The
     // owner keeps full access so they can top up and pay in /panel.
     if (!isOwner && isClosedForNonPayment(entry.tenant)) {
@@ -110,15 +111,21 @@ function buildBot(row, token) {
   });
 
   // /panel: the reseller (bot owner) gets a one-time login link to their panel.
-  b.command('panel', async (ctx) => {
+  // The menu's "🛠 Admin Panel" button does the same.
+  const sendPanelLink = async (ctx) => {
     if (String(ctx.from.id) !== String(entry.tenant.ownerTelegramId)) {
       return ctx.reply('This command is only for the owner of this bot.');
     }
     const url = panelUrl(createPanelLoginToken(row.id));
     await ctx.reply(
-      '🛠 <b>Your reseller panel</b>\n\nTap the button to open it. The link works <b>once</b> and expires in 10 minutes — send /panel again any time for a new one.',
-      { parse_mode: 'HTML', reply_markup: new InlineKeyboard().url('Open my panel', url) }
+      '🛠 <b>Your admin panel</b>\n\nTap the button to open it. The link works <b>once</b> and expires in 10 minutes — tap Admin Panel in the menu (or send /panel) any time for a new one.',
+      { parse_mode: 'HTML', reply_markup: new InlineKeyboard().url('🛠 Open Admin Panel', url) }
     );
+  };
+  b.command('panel', sendPanelLink);
+  b.callbackQuery('rpanel', async (ctx) => {
+    await ctx.answerCallbackQuery().catch(() => {});
+    await sendPanelLink(ctx);
   });
 
   registerWalletHandlers(b);

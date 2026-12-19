@@ -15,7 +15,7 @@ export const NOWPAYMENTS_FEE_NOTE =
 
 const cryptomusConfigured = () => Boolean(config.cryptomus.merchantId && config.cryptomus.paymentKey);
 
-export function mainMenuKeyboard(isAdmin = false, { referral = true } = {}) {
+export function mainMenuKeyboard(isAdmin = false, { referral = true, owner = false } = {}) {
   const kb = new InlineKeyboard()
     .text('Shop', 'shop').icon(UI.shop)
     .row();
@@ -30,6 +30,8 @@ export function mainMenuKeyboard(isAdmin = false, { referral = true } = {}) {
       .text('Support', 'support').icon(UI.support)
       .text('ℹ️ FAQ', 'faq');
     if (tenant.channelUrl) kb.row().url('📢 Our Channel', tenant.channelUrl);
+    // Only the bot's owner sees this (their store admin panel).
+    if (owner) kb.row().text('Admin Panel', 'rpanel').icon(UI.shield);
     return kb;
   }
   // Full-width link under Shop. Shown only when WEBSITE_URL is set.
