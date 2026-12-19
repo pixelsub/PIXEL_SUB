@@ -17,6 +17,7 @@ import { registerWalletHandlers } from '../bot/wallet.js';
 import { registerHandlers } from '../bot/handlers.js';
 import { tenantStore } from './context.js';
 import { running, toTenant } from './registry.js';
+import { isClosedForNonPayment, initialPaidUntil, billingConfig, startBillingScheduler, stopBillingScheduler } from './billing.js';
 
 export class ResellerBotError extends Error {
   constructor(message, code = 'bad_request') { super(message); this.code = code; }
@@ -96,6 +97,14 @@ function buildBot(row, token) {
     // The shop's admins are ordinary customers in a reseller's bot.
     ctx.isAdmin = false;
     ctx.tenant = entry.tenant;
+    const isOwner = String(ctx.from?.id) === String(entry.tenant.ownerTelegramId);
+    // Monthly fee unpaid past the grace period: closed for customers. The
+    // owner keeps full access so they can top up and pay in /panel.
+    if (!isOwner && isClosedForNonPayment(entry.tenant)) {
+      if (ctx.callbackQuery) await ctx.answerCallbackQuery({ text: 'This shop is temporarily closed.', show_alert: true }).catch(() => {});
+      else await ctx.reply('⏸ This shop is temporarily closed. Please check back soon.').catch(() => {});
+      return;
+    }
     trackCustomer(row.id, ctx.dbUser.id);
     return next();
   });
@@ -177,6 +186,7 @@ export async function refreshResellerBot(id) {
 
 export async function startAllResellerBots() {
   if (!mainBot) return;
+  startBillingScheduler();
   const rows = await prisma.resellerBot.findMany({ where: { isActive: true }, select: { id: true } });
   for (const r of rows) {
     await startResellerBot(r.id).catch((e) => logger.error({ botId: r.id, err: e.message }, 'reseller bot start failed'));
@@ -185,6 +195,7 @@ export async function startAllResellerBots() {
 }
 
 export async function stopAllResellerBots() {
+  stopBillingScheduler();
   await Promise.all([...running.keys()].map((id) => stopResellerBot(id)));
 }
 
@@ -224,12 +235,15 @@ export async function addResellerBot({ token, ownerTelegramId, ownerName = '' })
       username: me.username,
       ownerTelegramId: BigInt(owner),
       ownerName: String(ownerName || '').slice(0, 100),
+      paidUntil: await initialPaidUntil(),
     },
   });
   const res = await startResellerBot(row.id);
   if (res.started) {
+    const { fee, freeDays } = await billingConfig();
     await notifyResellerOwner(row.id,
-      `🎉 <b>Your shop bot is live!</b>\n\n@${me.username} is now selling. Send /panel here to open your reseller panel — set your shop name, logo, contact links and prices there.`
+      `🎉 <b>Your shop bot is live!</b>\n\n@${me.username} is now selling. Send /panel here to open your reseller panel — set your shop name, logo, contact links and prices there.\n\n` +
+      `🎁 The first <b>${freeDays} days are free</b>. After that it is <b>$${fee} per month</b>, taken automatically from your profit balance.`
     ).catch(() => { /* owner hasn't started the bot yet */ });
   }
   return { id: row.id, username: me.username, ...res };

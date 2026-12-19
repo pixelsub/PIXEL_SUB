@@ -13,6 +13,7 @@ import { consumePanelLoginToken, refreshResellerBot } from '../../reseller/bots.
 import { running } from '../../reseller/registry.js';
 import { resellerCost, resellerSellPrice, hiddenProductIds } from '../../reseller/context.js';
 import { requestWithdrawal, WithdrawError, MIN_WITHDRAWAL, WITHDRAW_METHODS } from '../../reseller/earnings.js';
+import { subscriptionInfo, chargeMonth, BillingError } from '../../reseller/billing.js';
 
 const COOKIE = 'reseller_session';
 const r2 = (n) => Math.round(num(n) * 100) / 100;
@@ -96,16 +97,24 @@ async function salesSince(botId, since) {
 router.get('/me', async (req, res) => {
   const b = req.rbot;
   const monthStart = new Date(startOfDay()); monthStart.setDate(1);
-  const [today, month, all, customers, withdrawals] = await Promise.all([
+  const [today, month, all, customers, withdrawals, subscription, owner, fees] = await Promise.all([
     salesSince(b.id, startOfDay()),
     salesSince(b.id, monthStart),
     salesSince(b.id, null),
     prisma.resellerCustomer.count({ where: { botId: b.id } }),
     prisma.resellerWithdrawal.findMany({ where: { botId: b.id }, orderBy: { createdAt: 'desc' }, take: 20 }),
+    subscriptionInfo(b),
+    prisma.user.findUnique({ where: { telegramId: b.ownerTelegramId }, select: { balance: true } }),
+    prisma.resellerFeePayment.findMany({ where: { botId: b.id }, orderBy: { createdAt: 'desc' }, take: 12 }),
   ]);
   res.json({
     bot: profile(b),
     stats: { today, month, all, customers },
+    subscription: {
+      ...subscription,
+      walletBalance: r2(owner?.balance),
+      payments: fees.map((f) => ({ amount: r2(f.amount), source: f.source, periodStart: f.periodStart, periodEnd: f.periodEnd, createdAt: f.createdAt })),
+    },
     withdraw: { min: MIN_WITHDRAWAL, methods: WITHDRAW_METHODS },
     withdrawals: withdrawals.map((w) => ({ id: w.id, amount: r2(w.amount), method: w.method, account: w.account, status: w.status, note: w.note, createdAt: w.createdAt })),
   });
@@ -287,6 +296,19 @@ router.get('/customers', async (req, res) => {
       };
     }),
   });
+});
+
+// ---------------------------------------------------------------- subscription
+
+// Pay the next month now (profit balance first, then the owner's wallet).
+router.post('/subscription/pay', async (req, res) => {
+  try {
+    const r = await chargeMonth(req.rbot.id);
+    res.json({ ok: true, ...r });
+  } catch (e) {
+    if (e instanceof BillingError) throw new PanelError(e.message);
+    throw e;
+  }
 });
 
 // ---------------------------------------------------------------- withdraw

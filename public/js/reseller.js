@@ -75,7 +75,26 @@
   function go(t) {
     tab = t;
     $$('#tabs .btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === t));
-    ({ home, brand, contact, prices, orders, customers, withdraw })[t]();
+    ({ home, brand, contact, prices, orders, customers, withdraw, subscription })[t]();
+  }
+
+  const fmtDay = (d) => new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  // One line about the plan, plus a colour: ok | warn | bad.
+  function subLine(s) {
+    if (s.status === 'closed') return ['bad', `⛔ Your shop is closed for customers — the ${money(s.fee)} monthly fee is unpaid. Pay now to open it again.`];
+    if (s.status === 'grace') return ['bad', `⚠️ Payment due: ${money(s.fee)}. Your shop closes for customers on ${fmtDay(s.closesAt)} if it is not paid.`];
+    const left = `${s.daysLeft} day${s.daysLeft === 1 ? '' : 's'}`;
+    if (s.status === 'free') return [s.daysLeft <= 3 ? 'warn' : 'ok', `🎁 Free period — ${left} left (until ${fmtDay(s.paidUntil)}). After that ${money(s.fee)} per month.`];
+    return [s.daysLeft <= 3 ? 'warn' : 'ok', `✅ Paid until ${fmtDay(s.paidUntil)} (${left} left). Next month: ${money(s.fee)}.`];
+  }
+  function subBanner(s) {
+    const [tone, text] = subLine(s);
+    const colors = { ok: 'var(--muted)', warn: '#d97706', bad: '#dc2626' };
+    const node = el('div', { class: 'card', style: `margin-bottom:16px;cursor:pointer;border-left:4px solid ${colors[tone]}` }, [
+      el('div', { style: `font-size:14px;color:${tone === 'ok' ? 'inherit' : colors[tone]}`, text }),
+    ]);
+    node.addEventListener('click', () => go('subscription'));
+    return node;
   }
 
   // ---------------------------------------------------------------- dashboard
@@ -85,6 +104,7 @@
     try { await loadMe(); } catch (e) { return mount(errorCard(e)); }
     const s = me.stats, b = me.bot;
     const wrap = el('div');
+    wrap.appendChild(subBanner(me.subscription));
     wrap.appendChild(el('div', { class: 'grid cols-4' }, [
       stat('💰', 'Balance (withdrawable)', money(b.balance), `${money(b.totalEarned)} earned in total`),
       stat('📅', "Today's profit", money(s.today.profit), `${num(s.today.orders)} orders · ${money(s.today.sales)} sales`),
@@ -96,6 +116,7 @@
       el('div', { text: '• Your bot sells the shop\'s products with instant delivery. Stock, delivery and payments are handled for you.' }),
       el('div', { text: '• Customers pay the shop. For every delivered order, your profit (your price − your cost) is added to your balance.' }),
       el('div', { text: `• Withdraw from ${money(me.withdraw.min)} to bKash, Nagad or Binance USDT.` }),
+      el('div', { text: `• Hosting: first ${me.subscription.freeDays} days free, then ${money(me.subscription.fee)} per month — taken from your profit balance, or your wallet in the bot.` }),
       el('div', { text: '• Set your shop name, logo, welcome text, contact links and prices in the tabs above.' }),
     ])));
     mount(wrap);
@@ -349,6 +370,59 @@
         ]));
       }
       wrap.appendChild(card('Withdrawal history', null, el('div', { class: 'table-wrap' }, [el('table', {}, [el('thead', {}, [el('tr', {}, ['Amount', 'To', 'Status', 'Note', 'Requested'].map((t) => el('th', { text: t })))]), tb])])));
+    }
+    mount(wrap);
+  }
+
+  // ---------------------------------------------------------------- subscription
+
+  async function subscription() {
+    mount(spinner());
+    try { await loadMe(); } catch (e) { return mount(errorCard(e)); }
+    const s = me.subscription, b = me.bot;
+    const wrap = el('div');
+    wrap.appendChild(subBanner(s));
+    const statusText = { free: '🎁 Free period', active: '✅ Active', grace: '⚠️ Payment due', closed: '⛔ Closed' }[s.status];
+    wrap.appendChild(el('div', { class: 'grid cols-4' }, [
+      stat('📌', 'Status', statusText),
+      stat('📆', 'Paid until', fmtDay(s.paidUntil), s.daysLeft >= 0 ? `${s.daysLeft} days left` : `${-s.daysLeft} days overdue`),
+      stat('💵', 'Monthly fee', money(s.fee), `every ${s.periodDays} days`),
+      stat('👛', 'Can pay from', money(b.balance + s.walletBalance), `profit ${money(b.balance)} · wallet ${money(s.walletBalance)}`),
+    ]));
+    wrap.appendChild(el('div', { style: 'height:16px' }));
+
+    const enough = b.balance >= s.fee || s.walletBalance >= s.fee;
+    const btn = el('button', { class: 'btn btn-primary', text: `Pay ${money(s.fee)} now (+${s.periodDays} days)`, disabled: !enough });
+    btn.onclick = async () => {
+      const from = b.balance >= s.fee ? 'your profit balance' : 'your wallet';
+      const ok = await confirmDialog({ title: `Pay ${money(s.fee)}?`, message: `${money(s.fee)} will be taken from ${from}. Your shop is then paid for ${s.periodDays} more days.`, confirmText: 'Pay' });
+      if (!ok) return;
+      btn.disabled = true;
+      try { const r = await api('POST', '/subscription/pay'); toast(`Paid — your shop runs until ${fmtDay(r.paidUntil)}`); subscription(); }
+      catch (e) { toast(e.message, 'bad'); btn.disabled = false; }
+    };
+    wrap.appendChild(card('Pay for your shop', null, [
+      el('div', { class: 'hint', style: 'font-size:14px;line-height:1.7;color:var(--muted)' }, [
+        el('div', { text: `• The fee is paid automatically on the renewal day from your profit balance — or, if that is short, from your wallet in the bot.` }),
+        el('div', { text: '• Not enough? Open your bot → Balance → Top Up, add funds, then press Pay now.' }),
+        el('div', { text: `• If it stays unpaid for ${s.graceDays} days, your bot tells customers the shop is closed. It opens again as soon as you pay.` }),
+        el('div', { text: '• Paying early adds the days on top of your current period — you lose nothing.' }),
+      ]),
+      el('div', { style: 'margin-top:14px' }, [btn, enough ? null : el('div', { class: 't-muted', style: 'margin-top:8px;font-size:13px', text: `You need ${money(s.fee)} in your profit balance or your wallet.` })]),
+    ]));
+
+    if (s.payments.length) {
+      const tb = el('tbody');
+      const srcText = { profit: 'Profit balance', wallet: 'Wallet', admin: 'Gift from the shop' };
+      for (const p of s.payments) {
+        tb.appendChild(el('tr', {}, [
+          el('td', { class: 't-strong', text: p.source === 'admin' ? 'Free' : money(p.amount) }),
+          el('td', { text: srcText[p.source] || p.source }),
+          el('td', { text: `${fmtDay(p.periodStart)} → ${fmtDay(p.periodEnd)}` }),
+          el('td', { class: 't-muted', text: dateTime(p.createdAt) }),
+        ]));
+      }
+      wrap.appendChild(card('Payment history', null, el('div', { class: 'table-wrap' }, [el('table', {}, [el('thead', {}, [el('tr', {}, ['Amount', 'Paid from', 'Period', 'Date'].map((t) => el('th', { text: t })))]), tb])])));
     }
     mount(wrap);
   }

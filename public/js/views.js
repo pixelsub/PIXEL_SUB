@@ -1779,15 +1779,42 @@ const Views = (() => {
           el('td', { text: `${money(b.sales)} (${num(b.orders)})` }),
           el('td', { class: 't-strong', text: money(b.profit) }),
           el('td', { class: 't-strong', text: money(b.balance) }),
+          el('td', {}, [
+            el('span', { class: `badge ${b.subStatus === 'active' ? 'DELIVERED' : b.subStatus === 'grace' ? 'PENDING' : 'FAILED'}`, text: b.subStatus === 'active' ? fmtDay(b.paidUntil) : b.subStatus === 'grace' ? 'payment due' : 'closed (unpaid)' }),
+            el('div', { class: 't-muted', style: 'font-size:11px', text: b.daysLeft >= 0 ? `${b.daysLeft} days left` : `${-b.daysLeft} days overdue` }),
+          ]),
           el('td', {}, [el('span', { class: 'hint', text: '›' })]),
         ]));
       }
       card.appendChild(el('div', { class: 'table-wrap' }, [el('table', {}, [
-        el('thead', {}, [el('tr', {}, ['Bot', 'Reseller', 'Status', 'Markup', 'Customers', 'Sales', 'Profit earned', 'Balance', ''].map((t) => el('th', { text: t })))]),
+        el('thead', {}, [el('tr', {}, ['Bot', 'Reseller', 'Status', 'Markup', 'Customers', 'Sales', 'Profit earned', 'Balance', 'Paid until', ''].map((t) => el('th', { text: t })))]),
         tb,
       ])]));
     }
     wrap.appendChild(card);
+
+    // Monthly hosting fee settings.
+    const bl = d.billing;
+    const feeIn = el('input', { type: 'number', min: '0', step: '0.01', value: String(bl.fee) });
+    const freeIn = el('input', { type: 'number', min: '0', step: '1', value: String(bl.freeDays) });
+    const saveFee = el('button', { class: 'btn btn-primary', text: 'Save' });
+    saveFee.onclick = async () => {
+      saveFee.disabled = true;
+      try { await API.post('/reseller-bots/settings', { fee: Number(feeIn.value), freeDays: Number(freeIn.value) }); toast('Saved'); resellerBots(); }
+      catch (e) { toast(e.message, 'bad'); saveFee.disabled = false; }
+    };
+    wrap.appendChild(el('div', { class: 'card', style: 'margin-top:18px' }, [
+      el('div', { class: 'card-head' }, [el('div', {}, [
+        el('h3', { text: '💳 Monthly hosting fee' }),
+        el('div', { class: 'sub', text: `Collected so far: ${money(bl.collected)}. Taken every ${bl.periodDays} days from the reseller's profit balance, or their wallet. Unpaid for ${bl.graceDays} days → their bot closes for customers until they pay.` }),
+      ])]),
+      el('div', { class: 'form-grid' }, [
+        el('label', { class: 'field' }, [el('span', { text: 'Fee per month (USDT)' }), feeIn]),
+        el('label', { class: 'field' }, [el('span', { text: 'Free days for new bots' }), freeIn]),
+        el('div', { class: 'hint full', text: 'Changing these does not move dates already set. The new fee applies from each bot\'s next renewal; the free days apply to bots you add from now on.' }),
+      ]),
+      el('div', { style: 'margin-top:12px' }, [saveFee]),
+    ]));
     wrap.appendChild(el('div', { class: 'hint', style: 'margin:14px 2px', text: 'Reseller cost = your price minus the product\'s "Reseller discount %" (set on the Products page). Resellers can only add a markup on top of your price, never sell below it.' }));
     mount(wrap);
   }
@@ -1840,6 +1867,7 @@ const Views = (() => {
       el('div', { class: 'k', text: 'Markup' }), el('div', { class: 'v', text: `+${b.markupPct}% on your price` }),
       el('div', { class: 'k', text: 'Total earned' }), el('div', { class: 'v', text: money(b.totalEarned) }),
       el('div', { class: 'k', text: 'Balance (owed)' }), el('div', { class: 't-strong v', text: money(b.balance) }),
+      el('div', { class: 'k', text: 'Subscription' }), el('div', { class: 'v', text: subText(d.subscription) }),
     ]));
 
     const actions = el('div', { style: 'margin-top:14px;display:flex;gap:10px;flex-wrap:wrap' }, [
@@ -1855,6 +1883,12 @@ const Views = (() => {
         try { const r = await API.post(`/reseller-bots/${id}/restart`); toast(r.started ? 'Restarted' : (r.error || 'Could not start'), r.started ? 'good' : 'bad'); closeModal(); resellerBots(); }
         catch (e) { toast(e.message, 'bad'); }
       } }) : null,
+      el('button', { class: 'btn btn-sm', text: '🎁 Give free days', onclick: async () => {
+        const days = prompt(`How many free days for @${b.username}? They are added after ${fmtDay(d.subscription.paidUntil)} (or from today if that has passed).`, '30');
+        if (!days) return;
+        try { const r = await API.post(`/reseller-bots/${id}/grant-days`, { days: Number(days) }); toast(`Paid until ${fmtDay(r.paidUntil)}`); closeModal(); resellerBots(); }
+        catch (e) { toast(e.message, 'bad'); }
+      } }),
       el('button', { class: 'btn btn-sm', text: '🔑 New token', onclick: async () => {
         const token = prompt(`Paste the new token for @${b.username} (after the reseller revoked it in @BotFather):`);
         if (!token) return;
@@ -1890,6 +1924,15 @@ const Views = (() => {
       body.appendChild(el('h3', { text: 'Withdrawals', style: 'margin:18px 0 8px' }));
       body.appendChild(el('div', { class: 'table-wrap' }, [el('table', {}, [el('thead', {}, [el('tr', {}, ['Amount', 'Paid to', 'Status', 'Requested'].map((t) => el('th', { text: t })))]), wt])]));
     }
+    if (d.fees.length) {
+      const ft = el('tbody');
+      const src = { profit: 'profit balance', wallet: 'wallet', admin: 'free (you)' };
+      for (const f of d.fees) {
+        ft.appendChild(el('tr', {}, [el('td', { class: 't-strong', text: f.source === 'admin' ? '—' : money(f.amount) }), el('td', { text: src[f.source] || f.source }), el('td', { text: `${fmtDay(f.periodStart)} → ${fmtDay(f.periodEnd)}` }), el('td', { class: 't-muted', text: dateTime(f.createdAt) })]));
+      }
+      body.appendChild(el('h3', { text: 'Monthly fee payments', style: 'margin:18px 0 8px' }));
+      body.appendChild(el('div', { class: 'table-wrap' }, [el('table', {}, [el('thead', {}, [el('tr', {}, ['Amount', 'Paid from', 'Period', 'Date'].map((t) => el('th', { text: t })))]), ft])]));
+    }
     modal({ title: `@${b.username}`, subtitle: 'Reseller bot', body, wide: true });
   }
 
@@ -1898,6 +1941,12 @@ const Views = (() => {
     wrap.appendChild(el('span', { text: label }));
     wrap.insertAdjacentHTML('beforeend', innerHTML);
     return wrap;
+  }
+  function fmtDay(d) { return new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }); }
+  function subText(s) {
+    const left = s.daysLeft >= 0 ? `${s.daysLeft} days left` : `${-s.daysLeft} days overdue`;
+    const label = { free: '🎁 free period', active: '✅ paid', grace: '⚠️ payment due', closed: '⛔ closed for customers (unpaid)' }[s.status];
+    return `${label} · until ${fmtDay(s.paidUntil)} (${left}) · ${money(s.fee)}/month`;
   }
   function emptyState(emoji, text) { return el('div', { class: 'empty' }, [el('span', { class: 'em', text: emoji }), el('div', { text })]); }
   function errorBox(e) { return el('div', { class: 'card' }, [emptyState('😕', e.message || 'Something went wrong')]); }

@@ -360,8 +360,21 @@ model ResellerBot {
   // Profit wallet
   balance         Float   @default(0)
   totalEarned     Float   @default(0)
+  paidUntil       DateTime?
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
+}
+
+model ResellerFeePayment {
+  id          Int      @id @default(autoincrement())
+  botId       Int
+  amount      Float
+  source      String
+  periodStart DateTime
+  periodEnd   DateTime
+  createdAt   DateTime @default(now())
+
+  @@index([botId, createdAt])
 }
 
 // One row per delivered reseller-bot order. orderId is unique: an order can

@@ -446,8 +446,24 @@ model ResellerBot {
   // Profit wallet
   balance         Decimal   @default(0) @db.Decimal(12, 2)
   totalEarned     Decimal   @default(0) @db.Decimal(12, 2)
+  // Monthly hosting fee: the bot serves customers until paidUntil (+ grace).
+  // Set to createdAt + free period when the bot is added.
+  paidUntil       DateTime?
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
+}
+
+// One row per monthly fee paid (or free month granted by the admin).
+model ResellerFeePayment {
+  id          Int      @id @default(autoincrement())
+  botId       Int
+  amount      Decimal  @db.Decimal(12, 2)
+  source      String   // profit | wallet | admin
+  periodStart DateTime
+  periodEnd   DateTime
+  createdAt   DateTime @default(now())
+
+  @@index([botId, createdAt])
 }
 
 // One row per delivered reseller-bot order. orderId is unique: an order can

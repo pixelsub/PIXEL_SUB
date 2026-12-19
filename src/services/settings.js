@@ -26,6 +26,10 @@ export const DEFAULT_SETTINGS = {
   // Whole "Invite & Earn" referral program. Off = hidden from customers (menu
   // button, /invite, command list) and no join bonus / commission is paid.
   referral_enabled: 'true',
+  // Reseller bots (see src/reseller/billing.js): monthly hosting fee in USD(T)
+  // after a free period counted from the day the bot is added.
+  reseller_monthly_fee: '4.5',
+  reseller_free_days: '60',
   // Telegram channel auto-posting (see src/services/channel.js)
   channel_id: '',
   channel_daily_enabled: 'true',
