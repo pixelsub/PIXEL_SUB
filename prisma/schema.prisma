@@ -503,6 +503,9 @@ model ResellerCustomer {
   userId      Int
   firstSeenAt DateTime @default(now())
   lastSeenAt  DateTime @default(now())
+  // This customer's wallet in this reseller's bot (separate from the main shop wallet).
+  balance     Decimal  @default(0) @db.Decimal(12, 2)
+  totalSpent  Decimal  @default(0) @db.Decimal(12, 2)
 
   @@id([botId, userId])
   @@index([userId, lastSeenAt])

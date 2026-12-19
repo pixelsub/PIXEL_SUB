@@ -104,7 +104,9 @@ router.get('/me', async (req, res) => {
     prisma.resellerCustomer.count({ where: { botId: b.id } }),
     prisma.resellerWithdrawal.findMany({ where: { botId: b.id }, orderBy: { createdAt: 'desc' }, take: 20 }),
     subscriptionInfo(b),
-    prisma.user.findUnique({ where: { telegramId: b.ownerTelegramId }, select: { balance: true } }),
+    // The owner's wallet in their own bot.
+    prisma.user.findUnique({ where: { telegramId: b.ownerTelegramId }, select: { id: true } })
+      .then((u) => (u ? prisma.resellerCustomer.findUnique({ where: { botId_userId: { botId: b.id, userId: u.id } }, select: { balance: true } }) : null)),
     prisma.resellerFeePayment.findMany({ where: { botId: b.id }, orderBy: { createdAt: 'desc' }, take: 12 }),
   ]);
   res.json({

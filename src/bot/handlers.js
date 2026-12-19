@@ -10,6 +10,7 @@ import { isEnabled as nowpaymentsEnabled } from '../payments/nowpayments.js';
 import { isEnabled as epsEnabled, getBdtRate } from '../payments/eps.js';
 import { createOrder, createManualOrder, notifyManualPending, reconcileOrder, payWithBalance, verifyBinanceByReference, verifyBybitByReference } from '../services/orders.js';
 import { showWallet, handleWalletText, clearWalletState } from './wallet.js';
+import { getWallet } from '../reseller/wallet.js';
 import { setTxPrompt, getTxPrompt, clearTxPrompt, qtyPrompt, clearQtyPrompt } from './tx_prompt.js';
 import {
   mainMenuKeyboard,
@@ -213,7 +214,7 @@ async function showPayment(ctx, productId, qty) {
     `💳 <b>Choose your payment method:</b>`;
 
   await smartSend(ctx, text, paymentKeyboard(product, qty, maxQty, {
-    balance: num(ctx.dbUser.balance),
+    balance: (await getWallet(ctx.dbUser.id)).balance, // this bot's wallet
     crypto: await cryptoEnabled(),
     nowpayments: await nowpaymentsEnabled(),
     eps: (await epsEnabled()) ? { rate: await getBdtRate() } : null,

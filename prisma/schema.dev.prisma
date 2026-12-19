@@ -412,6 +412,8 @@ model ResellerCustomer {
   userId      Int
   firstSeenAt DateTime @default(now())
   lastSeenAt  DateTime @default(now())
+  balance     Float    @default(0)
+  totalSpent  Float    @default(0)
 
   @@id([botId, userId])
   @@index([userId, lastSeenAt])

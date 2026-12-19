@@ -10,6 +10,7 @@ import * as bybit from '../payments/bybit.js';
 import { sendDelivery, sendOutOfStockApology, notifyAdmins, sendMessageSafe, sendToOrderUser } from '../bot/delivery.js';
 import { applyTenantPricing, tenantOrderFields } from '../reseller/context.js';
 import { creditResellerProfit } from '../reseller/earnings.js';
+import { getWallet, creditWalletOp, debitWallet, addSpentOp, currentWalletBotId } from '../reseller/wallet.js';
 import { render } from './settings.js';
 import { money, escapeHtml } from '../utils.js';
 import { InlineKeyboard } from 'grammy';
@@ -605,15 +606,18 @@ export async function declineManualPayment(orderId) {
 
 // Credit a top-up to the user's wallet balance (idempotent per order).
 async function creditTopUp(order) {
+  // A top-up made in a reseller's bot goes to the wallet of that bot only.
+  const botId = order.resellerBotId ?? null;
   await prisma.$transaction([
     prisma.order.update({ where: { id: order.id }, data: { status: 'DELIVERED', deliveredAt: new Date() } }),
-    prisma.user.update({ where: { id: order.userId }, data: { balance: { increment: order.amount } } }),
+    creditWalletOp(order.userId, botId, order.amount),
   ]);
-  await logEvent(order.id, 'delivered', 'wallet credited');
+  await logEvent(order.id, 'delivered', botId ? `wallet credited (reseller bot #${botId})` : 'wallet credited');
   const user = await prisma.user.findUnique({ where: { id: order.userId } });
+  const wallet = await getWallet(order.userId, botId);
   await sendToOrderUser(
     { ...order, user },
-    `✅ <b>Wallet topped up!</b>\n\n💰 Added <b>${money(num(order.amount), order.currency)}</b>\n💳 New balance: <b>${money(num(user.balance), order.currency)}</b>\n\nUse it at checkout with “Pay with Balance”. 🛍️`
+    `✅ <b>Wallet topped up!</b>\n\n💰 Added <b>${money(num(order.amount), order.currency)}</b>\n💳 New balance: <b>${money(wallet.balance, order.currency)}</b>\n\nUse it at checkout with “Pay with Balance”. 🛍️`
   );
   logger.info({ order: order.publicId }, 'wallet top-up credited');
 }
@@ -637,12 +641,17 @@ export async function payWithBalance({ user, product, quantity, resellerRef = nu
   const unitPrice = apiKeyId != null ? resellerUnitPrice(product) : num(product.price);
   const total = +(unitPrice * quantity).toFixed(2);
 
+  // Which wallet: the reseller bot's own wallet inside a reseller bot, else
+  // the main shop wallet (API orders always use the main wallet).
+  const walletBotId = apiKeyId == null ? currentWalletBotId() : null;
+  const refund = () => creditWalletOp(user.id, walletBotId, total);
+
   // Re-read balance fresh to avoid stale reads.
-  const fresh = await prisma.user.findUnique({ where: { id: user.id } });
-  if (num(fresh.balance) < total) {
+  const fresh = await getWallet(user.id, walletBotId);
+  if (fresh.balance < total) {
     const err = new Error('Insufficient balance');
     err.code = 'INSUFFICIENT_BALANCE';
-    err.balance = num(fresh.balance);
+    err.balance = fresh.balance;
     throw err;
   }
   if (product.usesStock) {
@@ -656,11 +665,7 @@ export async function payWithBalance({ user, product, quantity, resellerRef = nu
   }
 
   // Atomically deduct balance guarded against races (only if still sufficient).
-  const dec = await prisma.user.updateMany({
-    where: { id: user.id, balance: { gte: total } },
-    data: { balance: { decrement: total } },
-  });
-  if (dec.count !== 1) {
+  if (!(await debitWallet(user.id, walletBotId, total))) {
     const err = new Error('Insufficient balance');
     err.code = 'INSUFFICIENT_BALANCE';
     throw err;
@@ -688,7 +693,7 @@ export async function payWithBalance({ user, product, quantity, resellerRef = nu
     });
   } catch (e) {
     // Balance was already taken above — give it back before surfacing the error.
-    await prisma.user.update({ where: { id: user.id }, data: { balance: { increment: total } } }).catch(() => {});
+    await refund().catch(() => {});
     throw e;
   }
   await logEvent(order.id, 'payment_received', apiKeyId !== null ? `paid with wallet balance (reseller API${resellerRef !== null ? `, ref ${resellerRef}` : ''})` : 'paid with wallet balance');
@@ -700,7 +705,7 @@ export async function payWithBalance({ user, product, quantity, resellerRef = nu
     // Unexpected error during delivery (e.g. DB timeout on large orders).
     // Refund immediately so the customer is never left with money taken and no goods.
     logger.error({ err: e.message, order: order.publicId }, 'fulfillAndDeliver crashed — refunding balance');
-    await prisma.user.update({ where: { id: user.id }, data: { balance: { increment: total } } }).catch(() => {});
+    await refund().catch(() => {});
     await logEvent(order.id, 'note', `delivery error: ${e.message} — balance refunded`).catch(() => {});
     const err = new Error('Delivery failed');
     err.code = 'DELIVERY_ERROR';
@@ -711,7 +716,7 @@ export async function payWithBalance({ user, product, quantity, resellerRef = nu
     // Refund balance since we couldn't fulfil. Marked REFUNDED so neither an
     // admin nor the supplier sweeper tries to fulfil it again afterwards.
     await prisma.$transaction([
-      prisma.user.update({ where: { id: user.id }, data: { balance: { increment: total } } }),
+      refund(),
       prisma.order.update({ where: { id: order.id }, data: { status: 'REFUNDED' } }),
     ]);
     await logEvent(order.id, 'note', 'balance refunded automatically (could not be fulfilled)');
@@ -876,6 +881,8 @@ export async function fulfillAndDeliver(orderId) {
       where: { id: order.userId },
       data: { totalSpent: { increment: order.amount } },
     });
+    // The reseller bot's wallet screen shows spend in that bot only.
+    if (order.resellerBotId) await addSpentOp(order.userId, order.resellerBotId, order.amount, tx);
   }).catch((e) => {
     if (e.message === 'OUT_OF_STOCK_AT_DELIVERY') {
       outOfStock = true;

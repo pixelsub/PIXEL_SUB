@@ -13,6 +13,7 @@ import { isEnabled as epsEnabled, getBdtRate, toBdt } from '../payments/eps.js';
 
 const providerEnabled = (p) => (p === 'NOWPAYMENTS' ? nowpaymentsEnabled() : p === 'EPS' ? epsEnabled() : cryptoEnabled());
 import { setTxPrompt, clearTxPrompt, clearQtyPrompt } from './tx_prompt.js';
+import { getWallet } from '../reseller/wallet.js';
 
 const PRESETS = [5, 10, 25, 50, 100];
 
@@ -31,7 +32,7 @@ async function walletSend(ctx, text, keyboard) {
 
 export async function showWallet(ctx) {
   clearWalletState(ctx.from.id);
-  const u = await prisma.user.findUnique({ where: { id: ctx.dbUser.id } });
+  const u = await getWallet(ctx.dbUser.id); // this bot's wallet
   const text =
     `💰 <b>Your Wallet</b>\n\n` +
     `💳 Balance: <b>${money(num(u.balance))}</b>\n` +

@@ -10,6 +10,7 @@ import prisma from '../db.js';
 import logger from '../logger.js';
 import { escapeHtml, money, num } from '../utils.js';
 import { getSetting } from '../services/settings.js';
+import { getWallet, creditWallet, debitWallet } from './wallet.js';
 
 export const PERIOD_DAYS = 30;
 export const GRACE_DAYS = 3;
@@ -83,17 +84,18 @@ export async function chargeMonth(botId) {
     const dec = await prisma.resellerBot.updateMany({ where: { id: bot.id, balance: { gte: fee } }, data: { balance: { decrement: fee } } });
     if (dec.count === 1) source = 'profit';
   }
-  // 2) the owner's own wallet in the shop
+  // 2) the owner's wallet in their own bot (what they top up there)
   let owner = null;
+  let ownerWallet = 0;
   if (!source) {
     owner = await prisma.user.findUnique({ where: { telegramId: bot.ownerTelegramId } });
     if (owner) {
-      const dec = await prisma.user.updateMany({ where: { id: owner.id, balance: { gte: fee } }, data: { balance: { decrement: fee } } });
-      if (dec.count === 1) source = 'wallet';
+      if (await debitWallet(owner.id, bot.id, fee)) source = 'wallet';
+      else ownerWallet = (await getWallet(owner.id, bot.id)).balance;
     }
   }
   if (!source) {
-    throw new BillingError(`Not enough balance to pay ${money(fee)}. Your profit balance is ${money(num(bot.balance))}${owner ? ` and your wallet is ${money(num(owner.balance))}` : ''}. Top up your wallet in your bot (Balance → Top Up), then pay again.`, 'insufficient');
+    throw new BillingError(`Not enough balance to pay ${money(fee)}. Your profit balance is ${money(num(bot.balance))}${owner ? ` and your wallet is ${money(ownerWallet)}` : ''}. Top up your wallet in your bot (Balance → Top Up), then pay again.`, 'insufficient');
   }
 
   // Extend — only if nobody else extended in the meantime.
@@ -104,7 +106,7 @@ export async function chargeMonth(botId) {
   if (moved.count !== 1) {
     // Lost the race: give the money back.
     if (source === 'profit' && fee > 0) await prisma.resellerBot.update({ where: { id: bot.id }, data: { balance: { increment: fee } } });
-    if (source === 'wallet') await prisma.user.update({ where: { id: owner.id }, data: { balance: { increment: fee } } });
+    if (source === 'wallet') await creditWallet(owner.id, bot.id, fee);
     throw new BillingError('This month was just paid. Refresh to see it.', 'race');
   }
   await prisma.resellerFeePayment.create({ data: { botId: bot.id, amount: fee, source, periodStart: start, periodEnd: end } });
