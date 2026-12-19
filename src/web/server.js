@@ -20,6 +20,9 @@ import apiKeyRoutes from './routes/api_keys.js';
 import publicApiRoutes from './routes/public_api.js';
 import supplierRoutes from './routes/suppliers.js';
 import channelRoutes from './routes/channel.js';
+import resellerBotRoutes from './routes/reseller_bots.js';
+import resellerPanelRoutes from './routes/reseller_panel.js';
+import prisma from '../db.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.resolve(__dirname, '../../public');
@@ -51,6 +54,23 @@ export function createServer() {
   app.use('/api/api-keys', apiKeyRoutes);
   app.use('/api/suppliers', supplierRoutes);
   app.use('/api/channel', channelRoutes);
+  app.use('/api/reseller-bots', resellerBotRoutes);
+
+  // Reseller panel API (resellers log in with a one-time link from their bot)
+  app.use('/api/reseller', resellerPanelRoutes);
+
+  // Reseller logos (public: Telegram fetches them for the welcome message)
+  app.get('/reseller-logo/:id', async (req, res) => {
+    try {
+      const b = await prisma.resellerBot.findUnique({ where: { id: Number(req.params.id) || 0 }, select: { logoData: true, logoMime: true } });
+      if (!b?.logoData) return res.status(404).end();
+      res.setHeader('Content-Type', b.logoMime || 'image/png');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.send(Buffer.from(b.logoData, 'base64'));
+    } catch {
+      res.status(500).end();
+    }
+  });
 
   // Public reseller API (API-key auth, read-only catalog + live stock)
   app.use('/api/v1', publicApiRoutes);

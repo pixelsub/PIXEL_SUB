@@ -1,4 +1,5 @@
 import prisma from '../db.js';
+import { currentTenant, BRAND_SETTING_FIELDS } from '../reseller/context.js';
 
 // Default settings — editable from the admin panel.
 export const DEFAULT_SETTINGS = {
@@ -62,6 +63,10 @@ export async function getAllSettings(force = false) {
 }
 
 export async function getSetting(key) {
+  // Inside a reseller's bot, their own branding wins over the shop's text.
+  const tenant = currentTenant();
+  const field = tenant && BRAND_SETTING_FIELDS[key];
+  if (field && String(tenant[field] || '').trim()) return tenant[field];
   const all = await getAllSettings();
   return all[key] ?? DEFAULT_SETTINGS[key] ?? '';
 }

@@ -4,10 +4,35 @@ import config from '../config.js';
 import logger from '../logger.js';
 import { escapeHtml, money, num } from '../utils.js';
 import { getSetting, render } from '../services/settings.js';
+import { apiFor, tenantFor } from '../reseller/registry.js';
+import { runAsTenant } from '../reseller/context.js';
+
+// An order placed in a reseller's bot is answered by that bot, with that
+// reseller's branding. Everything else goes through the shop's own bot.
+function forOrder(order, fn) {
+  const api = apiFor(order.resellerBotId);
+  if (!api) return undefined;
+  return runAsTenant(tenantFor(order.resellerBotId), () => fn(api, tenantFor(order.resellerBotId)));
+}
+
+// Message the customer of an order (through the bot the order came from).
+export async function sendToOrderUser(order, text, extra = {}) {
+  const telegramId = order.user?.telegramId;
+  if (telegramId == null) return { ok: false };
+  try {
+    const r = await forOrder(order, (api) => api.sendMessage(telegramId.toString(), text, { parse_mode: 'HTML', ...extra }));
+    return { ok: Boolean(r) };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
 
 // Send the delivered goods to a customer after payment is confirmed.
 export async function sendDelivery(order) {
-  if (!bot) return;
+  return forOrder(order, (api) => deliverVia(api, order));
+}
+
+async function deliverVia(api, order) {
   const shopName = await getSetting('shop_name');
   const paidMsg = render(await getSetting('order_paid_message'), { shop_name: shopName });
 
@@ -31,7 +56,7 @@ export async function sendDelivery(order) {
     `${blocks.join('\n\n')}\n\n` +
     `Thank you for shopping with <b>${escapeHtml(shopName)}</b>! 💙`;
 
-  await bot.api.sendMessage(order.user.telegramId.toString(), text, {
+  await api.sendMessage(order.user.telegramId.toString(), text, {
     parse_mode: 'HTML',
     link_preview_options: { is_disabled: true },
   });
@@ -39,15 +64,15 @@ export async function sendDelivery(order) {
 
 // Notify the user their payment is confirmed but stock ran out (needs manual handling).
 export async function sendOutOfStockApology(order) {
-  if (!bot) return;
-  const support = config.telegram.supportUsername
-    ? `@${config.telegram.supportUsername}`
-    : 'support';
-  const text =
-    `⚠️ <b>We hit a snag with order</b> <code>${escapeHtml(order.publicId)}</code>\n\n` +
-    `Your payment arrived, but an item just sold out. Our team has been alerted and will ` +
-    `deliver manually or refund you right away. Please contact ${escapeHtml(support)} if you have any questions.`;
-  await bot.api.sendMessage(order.user.telegramId.toString(), text, { parse_mode: 'HTML' });
+  return forOrder(order, (api, tenant) => {
+    const handle = tenant ? tenant.supportUsername : config.telegram.supportUsername;
+    const support = handle ? `@${String(handle).replace(/^@/, '')}` : 'support';
+    const text =
+      `⚠️ <b>We hit a snag with order</b> <code>${escapeHtml(order.publicId)}</code>\n\n` +
+      `Your payment arrived, but an item just sold out. Our team has been alerted and will ` +
+      `deliver manually or refund you right away. Please contact ${escapeHtml(support)} if you have any questions.`;
+    return api.sendMessage(order.user.telegramId.toString(), text, { parse_mode: 'HTML' });
+  });
 }
 
 // Ping in-bot admins about something needing attention.

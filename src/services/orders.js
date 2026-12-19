@@ -7,7 +7,9 @@ import * as nowpayments from '../payments/nowpayments.js';
 import * as eps from '../payments/eps.js';
 import * as binance from '../payments/binance.js';
 import * as bybit from '../payments/bybit.js';
-import { sendDelivery, sendOutOfStockApology, notifyAdmins, sendMessageSafe } from '../bot/delivery.js';
+import { sendDelivery, sendOutOfStockApology, notifyAdmins, sendMessageSafe, sendToOrderUser } from '../bot/delivery.js';
+import { applyTenantPricing, tenantOrderFields } from '../reseller/context.js';
+import { creditResellerProfit } from '../reseller/earnings.js';
 import { render } from './settings.js';
 import { money, escapeHtml } from '../utils.js';
 import { InlineKeyboard } from 'grammy';
@@ -91,6 +93,7 @@ async function createProviderInvoiceInner(provider, { amount, currency, orderId,
 export async function createOrder({ user, product, quantity, provider = 'CRYPTOMUS' }) {
   if (!INVOICE_PROVIDERS.has(provider)) throw new Error(`Unknown invoice provider ${provider}`);
   quantity = Math.max(1, Math.floor(Number(quantity) || 1));
+  product = applyTenantPricing(product);
 
   if (product.usesStock) {
     const avail = await availableStock(product.id);
@@ -118,6 +121,7 @@ export async function createOrder({ user, product, quantity, provider = 'CRYPTOM
       currency: config.shop.currency,
       invoiceOrderId: invId,
       expiresAt,
+      ...tenantOrderFields(product, quantity),
       items: {
         create: [
           {
@@ -194,6 +198,7 @@ export async function createTopUpOrder({ user, amount, provider = 'CRYPTOMUS' })
       currency: config.shop.currency,
       invoiceOrderId: invId,
       expiresAt,
+      ...tenantOrderFields(null, 0),
     },
   });
   await logEvent(order.id, 'created', `wallet top-up ${money(amount)}`);
@@ -231,6 +236,7 @@ export async function createTopUpOrder({ user, amount, provider = 'CRYPTOMUS' })
  */
 export async function createManualOrder({ user, product, quantity, method = 'BINANCE' }) {
   quantity = Math.max(1, Math.floor(Number(quantity) || 1));
+  product = applyTenantPricing(product);
   const m = config.manualMethod(method);
   if (!m) {
     const err = new Error('Payment method unavailable');
@@ -262,6 +268,7 @@ export async function createManualOrder({ user, product, quantity, method = 'BIN
       amount: lineTotal,
       currency: config.shop.currency,
       expiresAt,
+      ...tenantOrderFields(product, quantity),
       items: {
         create: [
           {
@@ -312,6 +319,7 @@ export async function createManualTopUpOrder({ user, amount, method = 'BINANCE' 
       amount,
       currency: config.shop.currency,
       expiresAt,
+      ...tenantOrderFields(null, 0),
     },
   });
   await logEvent(order.id, 'created', `wallet top-up ${money(amount)} (${m.label})`);
@@ -565,8 +573,8 @@ async function notifyUnderpaid(order, info, shortfall) {
     await sendMessageSafe(id, text, { reply_markup: kb });
   }
 
-  await sendMessageSafe(
-    order.userId && user ? user.telegramId : order.userId,
+  await sendToOrderUser(
+    { ...order, user },
     `⏳ <b>Payment received — being verified</b>\n\n` +
       `We got your payment for order <code>${escapeHtml(order.publicId)}</code>, but it came in slightly under the invoiced amount.\n\n` +
       `Our team is reviewing it now and you'll get your items here shortly. 🙏`
@@ -589,8 +597,8 @@ export async function declineManualPayment(orderId) {
   if (['DELIVERED', 'REFUNDED', 'CANCELLED'].includes(order.status)) return;
   await prisma.order.update({ where: { id: orderId }, data: { status: 'FAILED' } });
   await logEvent(orderId, 'note', 'Binance payment declined by admin');
-  await sendMessageSafe(
-    order.user.telegramId,
+  await sendToOrderUser(
+    order,
     `❌ <b>Payment not verified</b>\n\nYour payment for order <code>${escapeHtml(order.publicId)}</code> (${money(num(order.amount), order.currency)}) could not be verified.\n\nIf you believe this is an error, please contact support.`
   );
 }
@@ -603,8 +611,8 @@ async function creditTopUp(order) {
   ]);
   await logEvent(order.id, 'delivered', 'wallet credited');
   const user = await prisma.user.findUnique({ where: { id: order.userId } });
-  await sendMessageSafe(
-    user.telegramId,
+  await sendToOrderUser(
+    { ...order, user },
     `✅ <b>Wallet topped up!</b>\n\n💰 Added <b>${money(num(order.amount), order.currency)}</b>\n💳 New balance: <b>${money(num(user.balance), order.currency)}</b>\n\nUse it at checkout with “Pay with Balance”. 🛍️`
   );
   logger.info({ order: order.publicId }, 'wallet top-up credited');
@@ -623,6 +631,8 @@ export function resellerUnitPrice(product) {
 
 export async function payWithBalance({ user, product, quantity, resellerRef = null, apiKeyId = null }) {
   quantity = Math.max(1, Math.floor(Number(quantity) || 1));
+  // Inside a reseller's bot the customer pays that reseller's price.
+  if (apiKeyId == null) product = applyTenantPricing(product);
   // API orders get the reseller discount; normal bot purchases pay the shop price.
   const unitPrice = apiKeyId != null ? resellerUnitPrice(product) : num(product.price);
   const total = +(unitPrice * quantity).toFixed(2);
@@ -670,6 +680,7 @@ export async function payWithBalance({ user, product, quantity, resellerRef = nu
         paidAt: new Date(),
         resellerRef,
         apiKeyId,
+        ...(apiKeyId == null ? tenantOrderFields(product, quantity) : {}),
         items: {
           create: [{ productId: product.id, productName: product.name, emoji: product.emoji, unitPrice, unitCost: num(product.cost), quantity, lineTotal: total }],
         },
@@ -772,8 +783,8 @@ export async function fulfillAndDeliver(orderId) {
     if (sup?.pending) {
       const firstTime = (await prisma.orderEvent.count({ where: { orderId: order.id, type: 'supplier_pending' } })) === 1;
       if (firstTime) {
-        await sendMessageSafe(
-          order.user.telegramId,
+        await sendToOrderUser(
+          order,
           `⏳ <b>Payment received — preparing your order</b>\n\nOrder <code>${escapeHtml(order.publicId)}</code> is being processed. Your items will arrive here automatically in a few minutes. 🙏`
         ).catch(() => {});
       }
@@ -904,8 +915,16 @@ export async function fulfillAndDeliver(orderId) {
   );
   await logEvent(order.id, 'delivered', `${deliveredItems.length} item group(s)`);
   logger.info({ order: order.publicId }, 'order delivered');
-  // Referral commission for the buyer's inviter (no-op unless they were referred).
-  await awardCommission(order.id);
+  if (order.resellerBotId) {
+    // Sold in a reseller's bot: the reseller earns their margin. No referral
+    // commission on top, so one sale never pays out twice.
+    await creditResellerProfit(order).catch((e) =>
+      logger.error({ err: e.message, order: order.publicId }, 'reseller profit credit failed')
+    );
+  } else {
+    // Referral commission for the buyer's inviter (no-op unless they were referred).
+    await awardCommission(order.id);
+  }
   return { delivered: true };
 }
 

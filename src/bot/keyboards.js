@@ -3,6 +3,7 @@ import { parseEmoji, UI } from '../emoji.js';
 import { money, num } from '../utils.js';
 import config from '../config.js';
 import { toBdt } from '../payments/eps.js';
+import { currentTenant } from '../reseller/context.js';
 
 // Shown under NOWPayments invoices. Exchanges deduct their withdrawal fee from
 // what is sent, which is what makes payments land "partially paid".
@@ -18,6 +19,19 @@ export function mainMenuKeyboard(isAdmin = false, { referral = true } = {}) {
   const kb = new InlineKeyboard()
     .text('Shop', 'shop').icon(UI.shop)
     .row();
+  // A reseller's bot: their own links, and no Invite & Earn / Reseller API.
+  const tenant = currentTenant();
+  if (tenant) {
+    if (tenant.websiteUrl) kb.url('🌐 Website', tenant.websiteUrl).row();
+    kb
+      .text('My Orders', 'orders').icon(UI.box)
+      .text('Balance', 'balance').icon(UI.wallet)
+      .row()
+      .text('Support', 'support').icon(UI.support)
+      .text('ℹ️ FAQ', 'faq');
+    if (tenant.channelUrl) kb.row().url('📢 Our Channel', tenant.channelUrl);
+    return kb;
+  }
   // Full-width link under Shop. Shown only when WEBSITE_URL is set.
   if (config.websiteUrl) kb.url('🌐 Buy in website', config.websiteUrl).row();
   kb
@@ -183,8 +197,21 @@ export function backMenuKeyboard() {
 export function qtyPromptKeyboard(productId) {
   return new InlineKeyboard().text('⬅️ Back', `pq:${productId}`).text('🏠 Menu', 'menu');
 }
+// A reseller's own contact buttons (their bot never shows the shop's contacts).
+function resellerContactButtons(kb, t) {
+  const handle = String(t.supportUsername || '').replace(/^@/, '').trim();
+  if (handle) kb.url('💬 Contact Support', `https://t.me/${handle}`).row();
+  const extra = String(t.extraContact || '').trim();
+  if (/^https?:\/\//i.test(extra)) kb.url('📞 Contact', extra).row();
+  else if (/^\+?\d{8,15}$/.test(extra.replace(/[\s-]/g, ''))) kb.url('WhatsApp', `https://wa.me/${extra.replace(/[^\d]/g, '')}`).icon(UI.phone).row();
+  if (t.channelUrl) kb.url('📢 Our Channel', t.channelUrl).row();
+  return kb;
+}
+
 export function supportKeyboard() {
   const kb = new InlineKeyboard();
+  const tenant = currentTenant();
+  if (tenant) return resellerContactButtons(kb, tenant).text('🏠 Main Menu', 'menu');
   if (config.telegram.supportTelegramId) {
     kb.url('💬 Contact Support', `tg://user?id=${config.telegram.supportTelegramId}`).row();
   } else if (config.telegram.supportUsername) {

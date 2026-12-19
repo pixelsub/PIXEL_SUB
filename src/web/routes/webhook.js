@@ -122,6 +122,12 @@ async function epsReturn(req, res) {
     const order = mtid && /^\d{10,30}$/.test(mtid)
       ? await prisma.order.findFirst({ where: { method: 'EPS', paymentRef: mtid } })
       : null;
+    // Paid from a reseller's bot: "Back to Telegram" goes back to that bot.
+    if (order?.resellerBotId) {
+      const { tenantFor } = await import('../../reseller/registry.js');
+      const t = tenantFor(order.resellerBotId);
+      if (t?.username) botLink = `https://t.me/${t.username}`;
+    }
     if (!order) {
       return res.status(200).send(epsPage('Payment status', result === 'success'
         ? 'If your payment went through, your order will arrive in Telegram automatically within a minute.'

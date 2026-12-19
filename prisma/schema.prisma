@@ -190,6 +190,10 @@ model Order {
   resellerRef    String?
   // Set when the order was placed through the reseller API with this key.
   apiKeyId       Int?
+  // Set when the order was placed in a reseller's own (hosted) Telegram bot.
+  // resellerProfit is what that reseller earns once the order is delivered.
+  resellerBotId  Int?
+  resellerProfit Decimal?      @db.Decimal(12, 2)
 
   paidAt         DateTime?
   deliveredAt    DateTime?
@@ -203,6 +207,7 @@ model Order {
   events     OrderEvent[]
 
   @@index([apiKeyId])
+  @@index([resellerBotId])
   @@index([status])
   @@index([createdAt])
   @@index([userId])
@@ -400,4 +405,87 @@ model WeeklyReward {
 
   @@unique([weekKey, rank])
   @@index([userId])
+}
+
+// ------------------------------------------------------------------
+// Reseller bots — a reseller hands over their own BotFather token and we host
+// the bot: it sells only this shop's products under the reseller's branding.
+// Customers pay the shop; the reseller earns (sell price - reseller cost) per
+// delivered order into `balance`, which they withdraw. Plain ids (no
+// relations) so these add tables only and never touch existing ones.
+// ------------------------------------------------------------------
+model ResellerBot {
+  id              Int       @id @default(autoincrement())
+  tokenEnc        String    // AES-256-GCM encrypted bot token; never returned by any API
+  botTgId         BigInt    @unique // the bot's own Telegram id (from getMe)
+  username        String    // bot @username without "@"
+  ownerTelegramId BigInt    // the reseller's personal Telegram id (panel login)
+  ownerName       String    @default("")
+  isActive        Boolean   @default(true) // admin switch
+  status          String    @default("stopped") // running | error | stopped
+  lastError       String?
+  // Pricing: sell price = shop price × (1 + markupPct/100); never below the shop price.
+  markupPct       Decimal   @default(0) @db.Decimal(7, 2)
+  hiddenProducts  String    @default("") // comma-separated product ids hidden in this bot
+  // Branding (empty = use the shop's default text)
+  shopName        String    @default("")
+  welcomeMessage  String    @default("")
+  shopIntro       String    @default("")
+  supportText     String    @default("")
+  faqText         String    @default("")
+  paidMessage     String    @default("")
+  // Contact links shown in the bot menu / support screen
+  supportUsername String    @default("")
+  channelUrl      String    @default("")
+  websiteUrl      String    @default("")
+  extraContact    String    @default("")
+  // Logo (shown above the welcome message), base64 image data
+  logoData        String?
+  logoMime        String    @default("")
+  logoVersion     Int       @default(0)
+  // Profit wallet
+  balance         Decimal   @default(0) @db.Decimal(12, 2)
+  totalEarned     Decimal   @default(0) @db.Decimal(12, 2)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+}
+
+// One row per delivered reseller-bot order. orderId is unique: an order can
+// credit the reseller at most once, even if delivery runs twice.
+model ResellerEarning {
+  id        Int      @id @default(autoincrement())
+  botId     Int
+  orderId   Int      @unique
+  amount    Decimal  @db.Decimal(12, 2)
+  createdAt DateTime @default(now())
+
+  @@index([botId, createdAt])
+}
+
+// Who has used which reseller bot (a reseller's customer list).
+model ResellerCustomer {
+  botId       Int
+  userId      Int
+  firstSeenAt DateTime @default(now())
+  lastSeenAt  DateTime @default(now())
+
+  @@id([botId, userId])
+  @@index([userId, lastSeenAt])
+}
+
+// Reseller asks to cash out their profit. The amount leaves `balance` when the
+// request is made and goes back if the admin rejects it.
+model ResellerWithdrawal {
+  id          Int       @id @default(autoincrement())
+  botId       Int
+  amount      Decimal   @db.Decimal(12, 2)
+  method      String    // bKash | Nagad | Binance USDT
+  account     String    // number / Binance id the reseller wants paid to
+  status      String    @default("PENDING") // PENDING | PAID | REJECTED
+  note        String    @default("")
+  createdAt   DateTime  @default(now())
+  processedAt DateTime?
+
+  @@index([botId, createdAt])
+  @@index([status])
 }

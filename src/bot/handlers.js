@@ -29,14 +29,19 @@ import {
 import { showAdminMenu } from './admin.js';
 import { RULES, parseReferralPayload, referralLink, registerReferral, referralStats, isReferralBlocked, isReferralProgramEnabled } from '../services/referrals.js';
 import { STOCK_COUNT, stockOf } from '../services/stock.js';
+import { currentTenant, applyTenantPricing, hiddenProductIds, resellerLogoUrl } from '../reseller/context.js';
 
 // ---------- helpers ----------
 
-async function smartSend(ctx, text, keyboard) {
+async function smartSend(ctx, text, keyboard, { previewUrl = null } = {}) {
   const opts = {
     parse_mode: 'HTML',
     reply_markup: keyboard,
-    link_preview_options: { is_disabled: true },
+    // previewUrl shows an image (a reseller's logo) above the text while the
+    // message stays a normal, editable text message.
+    link_preview_options: previewUrl
+      ? { url: previewUrl, show_above_text: true, prefer_large_media: true }
+      : { is_disabled: true },
   };
   // If triggered from a button, edit in place for a smooth feel.
   if (ctx.callbackQuery?.message) {
@@ -63,8 +68,12 @@ async function getActiveProducts() {
     orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
     include: STOCK_COUNT,
   });
+  // In a reseller's bot: their hidden products drop out, prices are theirs.
+  const tenant = currentTenant();
+  const hidden = hiddenProductIds(tenant);
   return products
-    .map((p) => ({ ...p, available: stockOf(p) }))
+    .filter((p) => !hidden.has(p.id))
+    .map((p) => applyTenantPricing({ ...p, available: stockOf(p) }, tenant))
     // Sold-out items sink to the bottom so customers meet what they can
     // actually buy first. Array#sort is stable, so the configured sortOrder
     // still decides the order inside each group.
@@ -77,7 +86,9 @@ async function getProductWithStock(id) {
     include: STOCK_COUNT,
   });
   if (!p) return null;
-  return { ...p, available: stockOf(p) };
+  const tenant = currentTenant();
+  if (hiddenProductIds(tenant).has(p.id)) return null;
+  return applyTenantPricing({ ...p, available: stockOf(p) }, tenant);
 }
 
 async function showMainMenu(ctx) {
@@ -88,6 +99,8 @@ async function showMainMenu(ctx) {
   if (ctx.isAdmin) return showAdminMenu(ctx);
   const shopName = await getSetting('shop_name');
   const welcome = render(await getSetting('welcome_message'), { shop_name: shopName });
+  const tenant = currentTenant();
+  if (tenant) return smartSend(ctx, welcome, mainMenuKeyboard(false), { previewUrl: resellerLogoUrl(tenant) });
   await smartSend(ctx, welcome, mainMenuKeyboard(false, { referral: await isReferralProgramEnabled() }));
 }
 
@@ -676,7 +689,8 @@ async function showSupport(ctx) {
 async function showReferral(ctx) {
   // Program switched off by the admin: it does not exist for customers, so an
   // old button or /invite just lands on the main menu.
-  if (!(await isReferralProgramEnabled())) return showMainMenu(ctx);
+  // Not offered in resellers' bots.
+  if (currentTenant() || !(await isReferralProgramEnabled())) return showMainMenu(ctx);
   if (ctx.dbUser.referralBlocked || (await isReferralBlocked(ctx.dbUser.id))) {
     return smartSend(
       ctx,
@@ -743,7 +757,7 @@ export function registerHandlers(bot) {
     const payload = String(ctx.match || '').trim();
     // Invite link: credit the referrer if this is a brand-new user, then carry on
     // to the normal welcome. Referral trouble never blocks the new customer.
-    const referrerId = parseReferralPayload(payload);
+    const referrerId = currentTenant() ? null : parseReferralPayload(payload);
     if (referrerId) {
       await registerReferral({ referrerId, referred: ctx.dbUser });
       return showMainMenu(ctx);

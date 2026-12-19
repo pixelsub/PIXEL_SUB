@@ -3,6 +3,7 @@ import logger from './logger.js';
 import prisma from './db.js';
 import { startServer } from './web/server.js';
 import { startBot, stopBot } from './bot/index.js';
+import { startAllResellerBots, stopAllResellerBots } from './reseller/bots.js';
 import { startPoller, stopPoller } from './payments/poller.js';
 import { startSupplierWorker, stopSupplierWorker } from './suppliers/worker.js';
 import { startChannelScheduler, stopChannelScheduler } from './services/channel.js';
@@ -37,6 +38,10 @@ async function main() {
   // Telegram bot (long polling)
   await startBot();
 
+  // Resellers' own bots, hosted here (Admin → Reseller Bots). Not awaited into
+  // the boot path: one slow or broken reseller token must never delay startup.
+  startAllResellerBots().catch((e) => logger.error({ err: e.message }, 'reseller bots failed to start'));
+
   // Background payment reconciliation
   startPoller();
 
@@ -64,6 +69,7 @@ async function shutdown(signal) {
     stopSupplierWorker();
     stopChannelScheduler();
     stopWeeklyRewardScheduler();
+    await stopAllResellerBots();
     await stopBot();
     await prisma.$disconnect();
   } catch (e) {

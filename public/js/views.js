@@ -1720,6 +1720,179 @@ const Views = (() => {
   function healthPill(ok) { return el('span', { class: `badge ${ok ? 'DELIVERED' : 'FAILED'}`, text: ok ? 'connected' : 'not configured' }); }
 
   // ============================ shared bits ============================
+  // ============================ RESELLER BOTS ============================
+  // Resellers' own Telegram bots, hosted here. They sell this shop's products
+  // at the reseller's price; the reseller earns the margin and withdraws it.
+  async function resellerBots() {
+    loading();
+    let d;
+    try { d = await API.get('/reseller-bots'); } catch (e) { return mount(errorBox(e)); }
+    const wrap = el('div');
+
+    const totals = d.bots.reduce((t, b) => ({ sales: t.sales + b.sales, profit: t.profit + b.profit, owed: t.owed + b.balance, live: t.live + (b.running ? 1 : 0) }), { sales: 0, profit: 0, owed: 0, live: 0 });
+    wrap.appendChild(el('div', { class: 'grid cols-4' }, [
+      statTile({ icon: '🤖', label: 'Reseller Bots', value: num(d.bots.length), delta: `${totals.live} running`, tint: 'linear-gradient(135deg,#6c5cff,#a855f7)' }),
+      statTile({ icon: '🛒', label: 'Sales via Resellers', value: money(totals.sales), delta: 'delivered orders', tint: 'linear-gradient(135deg,#22d3ee,#6c5cff)' }),
+      statTile({ icon: '💸', label: 'Reseller Profit', value: money(totals.profit), delta: 'earned by resellers', tint: 'linear-gradient(135deg,#37d399,#22d3ee)' }),
+      statTile({ icon: '🏦', label: 'Owed to Resellers', value: money(totals.owed), delta: `${d.pendingWithdrawals.length} withdrawal(s) waiting`, tint: 'linear-gradient(135deg,#ffb020,#ff5c7a)' }),
+    ]));
+
+    // Pending withdrawals first: they are money someone is waiting for.
+    if (d.pendingWithdrawals.length) {
+      const tb = el('tbody');
+      for (const w of d.pendingWithdrawals) {
+        tb.appendChild(el('tr', {}, [
+          el('td', {}, [el('div', { class: 't-strong', text: '@' + w.username }), el('div', { class: 't-muted', text: w.ownerName || '' })]),
+          el('td', { class: 't-strong', text: money(w.amount) }),
+          el('td', { text: w.method }),
+          el('td', {}, [el('span', { class: 'mono', text: w.account }), ' ', el('button', { class: 'btn btn-sm', text: 'Copy', onclick: () => copy(w.account) })]),
+          el('td', { class: 't-muted', text: timeAgo(w.createdAt) }),
+          el('td', {}, [
+            el('button', { class: 'btn btn-sm btn-good', text: '✓ Mark paid', onclick: () => doWithdrawal(w, 'paid') }), ' ',
+            el('button', { class: 'btn btn-sm btn-danger', text: 'Reject', onclick: () => doWithdrawal(w, 'reject') }),
+          ]),
+        ]));
+      }
+      wrap.appendChild(el('div', { class: 'card', style: 'margin-top:18px' }, [
+        el('div', { class: 'card-head' }, [el('div', {}, [el('h3', { text: '💸 Withdrawal requests' }), el('div', { class: 'sub', text: 'Send the money yourself, then mark it paid. Rejecting returns the amount to the reseller.' })])]),
+        el('div', { class: 'table-wrap' }, [el('table', {}, [el('thead', {}, [el('tr', {}, ['Reseller', 'Amount', 'Method', 'Pay to', 'Requested', ''].map((t) => el('th', { text: t })))]), tb])]),
+      ]));
+    }
+
+    const head = el('div', { class: 'card-head' }, [
+      el('div', {}, [el('h3', { text: '🤖 Reseller bots' }), el('div', { class: 'sub', text: 'Each reseller sells your products through their own bot. Customers pay you; resellers earn their markup + your reseller discount.' })]),
+      el('button', { class: 'btn btn-primary', text: '+ Add reseller bot', onclick: addResellerBotModal }),
+    ]);
+    const card = el('div', { class: 'card', style: 'margin-top:18px' }, [head]);
+    if (!d.bots.length) {
+      card.appendChild(emptyState('🤝', 'No reseller bots yet. Ask a reseller to create a bot with @BotFather and send you its token.'));
+    } else {
+      const tb = el('tbody');
+      for (const b of d.bots) {
+        const state = !b.isActive ? ['EXPIRED', 'off'] : b.running ? ['DELIVERED', 'running'] : ['FAILED', b.status === 'error' ? 'error' : 'stopped'];
+        tb.appendChild(el('tr', { style: 'cursor:pointer', onclick: () => resellerBotDetail(b.id) }, [
+          el('td', {}, [el('div', { class: 't-strong', text: '@' + b.username }), el('div', { class: 't-muted', text: b.shopName || '—' })]),
+          el('td', {}, [el('div', { text: b.ownerName || '—' }), el('div', { class: 't-muted mono', style: 'font-size:11px', text: b.ownerTelegramId })]),
+          el('td', {}, [el('span', { class: `badge ${state[0]}`, text: state[1] }), b.lastError && b.status === 'error' ? el('div', { class: 't-muted', style: 'font-size:11px;max-width:220px', text: truncate(b.lastError, 90) }) : null]),
+          el('td', { text: `+${b.markupPct}%` }),
+          el('td', { text: num(b.customers) }),
+          el('td', { text: `${money(b.sales)} (${num(b.orders)})` }),
+          el('td', { class: 't-strong', text: money(b.profit) }),
+          el('td', { class: 't-strong', text: money(b.balance) }),
+          el('td', {}, [el('span', { class: 'hint', text: '›' })]),
+        ]));
+      }
+      card.appendChild(el('div', { class: 'table-wrap' }, [el('table', {}, [
+        el('thead', {}, [el('tr', {}, ['Bot', 'Reseller', 'Status', 'Markup', 'Customers', 'Sales', 'Profit earned', 'Balance', ''].map((t) => el('th', { text: t })))]),
+        tb,
+      ])]));
+    }
+    wrap.appendChild(card);
+    wrap.appendChild(el('div', { class: 'hint', style: 'margin:14px 2px', text: 'Reseller cost = your price minus the product\'s "Reseller discount %" (set on the Products page). Resellers can only add a markup on top of your price, never sell below it.' }));
+    mount(wrap);
+  }
+
+  async function doWithdrawal(w, action) {
+    const ok = await confirmDialog({
+      title: action === 'paid' ? 'Mark as paid?' : 'Reject withdrawal?',
+      message: action === 'paid'
+        ? `Confirm you have sent ${money(w.amount)} to ${w.method} ${w.account}. The reseller will be told it was paid.`
+        : `${money(w.amount)} goes back to @${w.username}'s reseller balance.`,
+      confirmText: action === 'paid' ? 'Yes, I paid it' : 'Reject',
+      danger: action !== 'paid',
+    });
+    if (!ok) return;
+    try { await API.post(`/reseller-bots/withdrawals/${w.id}`, { action }); toast(action === 'paid' ? 'Marked as paid — reseller notified' : 'Rejected — amount returned'); resellerBots(); }
+    catch (e) { toast(e.message, 'bad'); }
+  }
+
+  function addResellerBotModal() {
+    const body = el('div', { class: 'form-grid' }, [
+      field('Bot token (from the reseller\'s @BotFather)', '<input id="rb-token" placeholder="123456789:AAH…" autocomplete="off" />', true),
+      field('Reseller\'s Telegram ID', '<input id="rb-owner" placeholder="e.g. 5123456789" inputmode="numeric" />'),
+      field('Reseller name (for you)', '<input id="rb-name" placeholder="e.g. Rahim" />'),
+      el('div', { class: 'hint full', text: 'The reseller gets their Telegram ID from @userinfobot. Only that account can open the reseller panel with /panel in the bot. Ask the reseller to press Start in their bot once so it can message them.' }),
+    ]);
+    const save = el('button', { class: 'btn btn-primary', text: 'Add & start bot' });
+    save.onclick = async () => {
+      save.disabled = true; save.textContent = 'Checking token…';
+      try {
+        const r = await API.post('/reseller-bots', { token: $('#rb-token').value, ownerTelegramId: $('#rb-owner').value, ownerName: $('#rb-name').value });
+        closeModal();
+        toast(r.started ? `@${r.username} is live` : `@${r.username} added but not running: ${r.error || 'check the status'}`, r.started ? 'good' : 'bad');
+        resellerBots();
+      } catch (e) { toast(e.message, 'bad'); save.disabled = false; save.textContent = 'Add & start bot'; }
+    };
+    modal({ title: 'Add reseller bot', subtitle: 'The bot will run on your server and sell your products', body, footer: [el('button', { class: 'btn btn-ghost', text: 'Cancel', onclick: closeModal }), save] });
+  }
+
+  async function resellerBotDetail(id) {
+    modal({ title: 'Reseller bot', body: el('div', {}, [spinner()]), wide: true });
+    let d;
+    try { d = await API.get(`/reseller-bots/${id}`); } catch (e) { return toast(e.message, 'bad'); }
+    const b = d.bot;
+    const body = el('div');
+    body.appendChild(el('div', { class: 'kv' }, [
+      el('div', { class: 'k', text: 'Bot' }), el('div', { class: 'v' }, [el('a', { href: `https://t.me/${b.username}`, target: '_blank', text: '@' + b.username })]),
+      el('div', { class: 'k', text: 'Shop name' }), el('div', { class: 'v', text: b.shopName || '(your shop name)' }),
+      el('div', { class: 'k', text: 'Reseller' }), el('div', { class: 'v', text: `${b.ownerName || '—'} · ${b.ownerTelegramId}` }),
+      el('div', { class: 'k', text: 'Status' }), el('div', { class: 'v', text: !b.isActive ? 'switched off' : b.running ? 'running' : (b.lastError || b.status) }),
+      el('div', { class: 'k', text: 'Markup' }), el('div', { class: 'v', text: `+${b.markupPct}% on your price` }),
+      el('div', { class: 'k', text: 'Total earned' }), el('div', { class: 'v', text: money(b.totalEarned) }),
+      el('div', { class: 'k', text: 'Balance (owed)' }), el('div', { class: 't-strong v', text: money(b.balance) }),
+    ]));
+
+    const actions = el('div', { style: 'margin-top:14px;display:flex;gap:10px;flex-wrap:wrap' }, [
+      el('button', {
+        class: `btn btn-sm ${b.isActive ? 'btn-danger' : 'btn-good'}`, text: b.isActive ? '⏸ Switch off' : '▶ Switch on',
+        onclick: async () => {
+          if (b.isActive && !confirm(`Switch off @${b.username}? It stops answering customers until you switch it on again.`)) return;
+          try { const r = await API.post(`/reseller-bots/${id}/active`, { active: !b.isActive }); toast(!b.isActive ? (r.started ? 'Bot started' : 'Could not start — see status') : 'Bot switched off', !b.isActive && !r.started ? 'bad' : 'good'); closeModal(); resellerBots(); }
+          catch (e) { toast(e.message, 'bad'); }
+        },
+      }),
+      b.isActive ? el('button', { class: 'btn btn-sm', text: '↻ Restart', onclick: async () => {
+        try { const r = await API.post(`/reseller-bots/${id}/restart`); toast(r.started ? 'Restarted' : (r.error || 'Could not start'), r.started ? 'good' : 'bad'); closeModal(); resellerBots(); }
+        catch (e) { toast(e.message, 'bad'); }
+      } }) : null,
+      el('button', { class: 'btn btn-sm', text: '🔑 New token', onclick: async () => {
+        const token = prompt(`Paste the new token for @${b.username} (after the reseller revoked it in @BotFather):`);
+        if (!token) return;
+        try { const r = await API.post(`/reseller-bots/${id}/token`, { token }); toast(r.started ? 'Token updated — bot running' : 'Token saved, but the bot did not start', r.started ? 'good' : 'bad'); closeModal(); resellerBots(); }
+        catch (e) { toast(e.message, 'bad'); }
+      } }),
+      el('button', { class: 'btn btn-sm btn-danger', text: '🗑 Delete', onclick: async () => {
+        if (!(await confirmDialog({ title: `Delete @${b.username}?`, message: 'The bot stops and is removed from your server. Its past orders stay in your Orders list. This cannot be undone.', confirmText: 'Delete', danger: true }))) return;
+        try { await API.del(`/reseller-bots/${id}`); toast('Deleted'); resellerBots(); }
+        catch (e) { toast(e.message, 'bad'); }
+      } }),
+    ]);
+    body.appendChild(actions);
+
+    const ot = el('tbody');
+    for (const o of d.orders) {
+      ot.appendChild(el('tr', {}, [
+        el('td', { class: 'mono', text: o.publicId }), el('td', { text: o.customer }), el('td', { text: o.kind === 'TOPUP' ? 'Wallet top-up' : truncate(o.items, 40) }),
+        el('td', {}, [badge(o.status)]), el('td', { text: money(o.amount) }), el('td', { class: 't-strong', text: o.kind === 'TOPUP' ? '—' : money(o.profit) }),
+        el('td', { class: 't-muted', text: timeAgo(o.createdAt) }),
+      ]));
+    }
+    body.appendChild(el('h3', { text: 'Recent orders', style: 'margin:18px 0 8px' }));
+    body.appendChild(d.orders.length
+      ? el('div', { class: 'table-wrap' }, [el('table', {}, [el('thead', {}, [el('tr', {}, ['Order', 'Customer', 'Items', 'Status', 'Amount', 'Reseller profit', ''].map((t) => el('th', { text: t })))]), ot])])
+      : el('div', { class: 'hint', text: 'No orders yet.' }));
+
+    if (d.withdrawals.length) {
+      const wt = el('tbody');
+      for (const w of d.withdrawals) {
+        wt.appendChild(el('tr', {}, [el('td', { text: money(w.amount) }), el('td', { text: `${w.method} · ${w.account}` }), el('td', {}, [badge(w.status === 'PAID' ? 'DELIVERED' : w.status === 'REJECTED' ? 'FAILED' : 'PENDING')]), el('td', { class: 't-muted', text: dateTime(w.createdAt) })]));
+      }
+      body.appendChild(el('h3', { text: 'Withdrawals', style: 'margin:18px 0 8px' }));
+      body.appendChild(el('div', { class: 'table-wrap' }, [el('table', {}, [el('thead', {}, [el('tr', {}, ['Amount', 'Paid to', 'Status', 'Requested'].map((t) => el('th', { text: t })))]), wt])]));
+    }
+    modal({ title: `@${b.username}`, subtitle: 'Reseller bot', body, wide: true });
+  }
+
   function field(label, innerHTML, full) {
     const wrap = el('label', { class: 'field' + (full ? ' full' : '') });
     wrap.appendChild(el('span', { text: label }));
@@ -1738,5 +1911,5 @@ const Views = (() => {
     ]);
   }
 
-  return { dashboard, products, orders, users, referrals, broadcast, settings, apiKeys, suppliers, channel, rewards };
+  return { dashboard, products, orders, users, referrals, broadcast, settings, apiKeys, suppliers, channel, rewards, resellerBots };
 })();
