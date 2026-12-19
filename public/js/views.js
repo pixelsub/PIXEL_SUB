@@ -632,6 +632,24 @@ const Views = (() => {
     const s = d.summary, rules = d.rules;
 
     const wrap = el('div');
+    // Whole-program switch: off hides Invite & Earn from customers and pays nothing.
+    const progSw = el('input', { type: 'checkbox' }); progSw.checked = d.enabled !== false;
+    progSw.onchange = async () => {
+      const on = progSw.checked;
+      if (!on && !confirm('Turn OFF the referral program? Customers will no longer see Invite & Earn, and no join bonus or commission will be paid.')) { progSw.checked = true; return; }
+      progSw.disabled = true;
+      try { await API.post('/referrals/program', { enabled: on }); toast(on ? 'Referral program is ON' : 'Referral program is OFF — hidden from customers'); referrals(); }
+      catch (e) { progSw.checked = !on; toast(e.message, 'bad'); progSw.disabled = false; }
+    };
+    wrap.appendChild(el('div', { class: 'card', style: 'margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:14px' }, [
+      el('div', {}, [
+        el('h3', { text: `🎁 Referral program (Invite & Earn): ${progSw.checked ? 'ON' : 'OFF'}` }),
+        el('div', { class: 'hint', text: progSw.checked
+          ? 'Customers see Invite & Earn in the bot and earn join bonuses and commission.'
+          : 'Hidden from customers (menu, /invite). No new referrals, bonuses or commission are paid.' }),
+      ]),
+      el('label', { class: 'switch' }, [progSw, el('span', { class: 'track' })]),
+    ]));
     wrap.appendChild(el('div', { class: 'grid cols-4' }, [
       statTile({ icon: '👥', label: 'Friends Invited', value: num(s.referrals), delta: `+${num(s.referralsToday)} today`, tint: 'linear-gradient(135deg,#37d399,#22d3ee)' }),
       statTile({ icon: '🙋', label: 'Referrers', value: num(s.referrers), delta: `${num(s.buyers)} friends bought`, tint: 'linear-gradient(135deg,#6c5cff,#a855f7)' }),

@@ -27,7 +27,7 @@ import {
   NOWPAYMENTS_FEE_NOTE,
 } from './keyboards.js';
 import { showAdminMenu } from './admin.js';
-import { RULES, parseReferralPayload, referralLink, registerReferral, referralStats, isReferralBlocked } from '../services/referrals.js';
+import { RULES, parseReferralPayload, referralLink, registerReferral, referralStats, isReferralBlocked, isReferralProgramEnabled } from '../services/referrals.js';
 import { STOCK_COUNT, stockOf } from '../services/stock.js';
 
 // ---------- helpers ----------
@@ -88,7 +88,7 @@ async function showMainMenu(ctx) {
   if (ctx.isAdmin) return showAdminMenu(ctx);
   const shopName = await getSetting('shop_name');
   const welcome = render(await getSetting('welcome_message'), { shop_name: shopName });
-  await smartSend(ctx, welcome, mainMenuKeyboard(false));
+  await smartSend(ctx, welcome, mainMenuKeyboard(false, { referral: await isReferralProgramEnabled() }));
 }
 
 // Shop list = products without a group + one entry per group (category) that
@@ -674,6 +674,9 @@ async function showSupport(ctx) {
 }
 
 async function showReferral(ctx) {
+  // Program switched off by the admin: it does not exist for customers, so an
+  // old button or /invite just lands on the main menu.
+  if (!(await isReferralProgramEnabled())) return showMainMenu(ctx);
   if (ctx.dbUser.referralBlocked || (await isReferralBlocked(ctx.dbUser.id))) {
     return smartSend(
       ctx,

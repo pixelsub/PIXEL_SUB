@@ -22,6 +22,9 @@ export const DEFAULT_SETTINGS = {
   // Empty rate = EPS_USDT_BDT_RATE (default 128).
   eps_enabled: 'true',
   eps_bdt_rate: '',
+  // Whole "Invite & Earn" referral program. Off = hidden from customers (menu
+  // button, /invite, command list) and no join bonus / commission is paid.
+  referral_enabled: 'true',
   // Telegram channel auto-posting (see src/services/channel.js)
   channel_id: '',
   channel_daily_enabled: 'true',

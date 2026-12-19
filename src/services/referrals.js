@@ -3,6 +3,35 @@ import config from '../config.js';
 import logger from '../logger.js';
 import { money, num, startOfDay, escapeHtml } from '../utils.js';
 import { sendMessageSafe } from '../bot/delivery.js';
+import { bot } from '../bot/instance.js';
+import { getSetting, setSetting } from './settings.js';
+
+// Admin on/off switch for the whole program (Referrals page in the admin panel).
+export async function isReferralProgramEnabled() {
+  return (await getSetting('referral_enabled')) !== 'false';
+}
+
+// Customer command menu in Telegram; /invite only while the program is on.
+export async function syncCustomerCommands() {
+  if (!bot) return;
+  const on = await isReferralProgramEnabled();
+  await bot.api
+    .setMyCommands([
+      { command: 'start', description: 'Open the shop' },
+      { command: 'shop', description: 'Browse products' },
+      { command: 'orders', description: 'My orders' },
+      ...(on ? [{ command: 'invite', description: 'Invite friends & earn' }] : []),
+      { command: 'api', description: 'Reseller API — connect your store' },
+      { command: 'help', description: 'Support & help' },
+    ])
+    .catch((e) => logger.warn({ err: e.message }, 'setMyCommands failed'));
+}
+
+export async function setReferralProgramEnabled(on) {
+  await setSetting('referral_enabled', on ? 'true' : 'false');
+  logger.info({ on }, 'referral program switched');
+  await syncCustomerCommands();
+}
 
 // "Invite & Earn" rules. Overridable from the environment without a code change.
 const envNum = (key, fallback) => {
@@ -73,6 +102,7 @@ const displayName = (u) => (u?.username ? '@' + u.username : u?.firstName || 'a 
  */
 export async function registerReferral({ referrerId, referred }) {
   try {
+    if (!(await isReferralProgramEnabled())) return { ok: false, reason: 'program_off' };
     if (!referrerId || referrerId === referred.id) return { ok: false, reason: 'self' };
     if (Date.now() - new Date(referred.createdAt).getTime() > NEW_USER_WINDOW_MS) {
       return { ok: false, reason: 'not_new' };
@@ -129,6 +159,7 @@ export async function awardCommission(orderId) {
     const order = await prisma.order.findUnique({ where: { id: orderId }, include: { items: true } });
     // Wallet top-ups are not purchases.
     if (!order || order.kind !== 'PURCHASE') return null;
+    if (!(await isReferralProgramEnabled())) return null;
 
     const ref = await prisma.referral.findUnique({ where: { referredId: order.userId } });
     if (!ref) return null;
@@ -194,6 +225,7 @@ export async function awardResellerBonus(userId) {
   try {
     const bonus = round2(RULES.resellerBonus);
     if (!(bonus > 0)) return null;
+    if (!(await isReferralProgramEnabled())) return null;
     const ref = await prisma.referral.findUnique({ where: { referredId: userId } });
     if (!ref || num(ref.resellerBonusPaid) > 0) return null;
     if (await isReferralBlocked(ref.referrerId)) return null;

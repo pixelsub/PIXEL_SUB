@@ -5,6 +5,7 @@ import { registerHandlers } from './handlers.js';
 import { registerAdminHandlers } from './admin.js';
 import { registerWalletHandlers } from './wallet.js';
 import { registerResellerHandlers } from './reseller.js';
+import { syncCustomerCommands } from '../services/referrals.js';
 
 export async function startBot() {
   if (!bot) {
@@ -26,16 +27,8 @@ export async function startBot() {
   });
 
   // Set the command menu shown in the Telegram UI (default: customers).
-  await bot.api
-    .setMyCommands([
-      { command: 'start', description: 'Open the shop' },
-      { command: 'shop', description: 'Browse products' },
-      { command: 'orders', description: 'My orders' },
-      { command: 'invite', description: 'Invite friends & earn' },
-      { command: 'api', description: 'Reseller API — connect your store' },
-      { command: 'help', description: 'Support & help' },
-    ])
-    .catch((e) => logger.warn({ err: e.message }, 'setMyCommands failed'));
+  // /invite is listed only while the referral program is switched on.
+  await syncCustomerCommands();
 
   // Admin-scoped command menu (only visible to configured admins).
   const { adminIds } = (await import('../config.js')).default.telegram;

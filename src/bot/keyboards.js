@@ -14,7 +14,7 @@ export const NOWPAYMENTS_FEE_NOTE =
 
 const cryptomusConfigured = () => Boolean(config.cryptomus.merchantId && config.cryptomus.paymentKey);
 
-export function mainMenuKeyboard(isAdmin = false) {
+export function mainMenuKeyboard(isAdmin = false, { referral = true } = {}) {
   const kb = new InlineKeyboard()
     .text('Shop', 'shop').icon(UI.shop)
     .row();
@@ -26,9 +26,10 @@ export function mainMenuKeyboard(isAdmin = false) {
     .row()
     .text('Support', 'support').icon(UI.support)
     .text('ℹ️ FAQ', 'faq')
-    .row()
-    .text('🎁 Invite & Earn', 'ref')
-    .text('🔌 Reseller API', 'rapi');
+    .row();
+  // Invite & Earn only while the admin has the referral program switched on.
+  if (referral) kb.text('🎁 Invite & Earn', 'ref');
+  kb.text('🔌 Reseller API', 'rapi');
   if (isAdmin) kb.row().text('Admin Panel', 'a:menu').icon(UI.shield);
   return kb;
 }

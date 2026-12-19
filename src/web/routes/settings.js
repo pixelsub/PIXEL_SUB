@@ -5,6 +5,7 @@ import config from '../../config.js';
 import { isConfigured } from '../../payments/cryptomus.js';
 import { isConfigured as nowpaymentsConfigured } from '../../payments/nowpayments.js';
 import { isConfigured as epsConfigured } from '../../payments/eps.js';
+import { syncCustomerCommands } from '../../services/referrals.js';
 
 const router = express.Router();
 router.use(requireAuth);
@@ -44,6 +45,8 @@ router.put('/', async (req, res) => {
     if (incoming[k] !== undefined) toSave[k] = String(incoming[k]);
   }
   if (Object.keys(toSave).length) await setSettings(toSave);
+  // Keep /invite in the bot's command list in step with the referral switch.
+  if (toSave.referral_enabled !== undefined) await syncCustomerCommands();
   const settings = await getAllSettings(true);
   res.json({ ok: true, settings });
 });

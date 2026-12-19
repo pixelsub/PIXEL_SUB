@@ -2,7 +2,7 @@ import express from 'express';
 import prisma from '../../db.js';
 import { requireAuth } from '../auth.js';
 import { num, startOfDay } from '../../utils.js';
-import { RULES, setReferralBlocked } from '../../services/referrals.js';
+import { RULES, setReferralBlocked, isReferralProgramEnabled, setReferralProgramEnabled } from '../../services/referrals.js';
 
 const router = express.Router();
 router.use(requireAuth);
@@ -64,6 +64,7 @@ router.get('/', async (req, res) => {
   const bonusAll = num(totals._sum.bonusPaid);
   const commissionAll = num(totals._sum.commissionTotal);
   res.json({
+    enabled: await isReferralProgramEnabled(),
     rules: RULES,
     summary: {
       referrals: totals._count._all,
@@ -80,6 +81,13 @@ router.get('/', async (req, res) => {
     pages: Math.ceil(total / pageSize),
     referrers: rows,
   });
+});
+
+// Whole-program on/off. Off hides Invite & Earn from customers and stops all payouts.
+router.post('/program', async (req, res) => {
+  const enabled = req.body?.enabled !== false;
+  await setReferralProgramEnabled(enabled);
+  res.json({ ok: true, enabled });
 });
 
 // One referrer: every friend they invited and what each friend has earned them.
