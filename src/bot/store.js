@@ -4,6 +4,7 @@ import { InlineKeyboard } from 'grammy';
 import logger from '../logger.js';
 import { escapeHtml } from '../utils.js';
 import { billingConfig } from '../reseller/billing.js';
+import { getSetting } from '../services/settings.js';
 import { MIN_WITHDRAWAL } from '../reseller/earnings.js';
 import {
   applicantState, submitApplication, processApplication, ApplicationError, adminApplicationKeyboard,
@@ -13,6 +14,12 @@ import {
 const awaitingToken = new Map();
 const WAIT_MS = 15 * 60 * 1000;
 const TOKEN_LIKE = /\d{5,15}:[A-Za-z0-9_-]{30,60}/;
+
+export const BOT_USERNAME_RE = /^[A-Za-z][A-Za-z0-9_]{3,31}$/;
+async function demoBotUsername() {
+  const v = String((await getSetting('reseller_demo_bot')) || '').trim().replace(/^@/, '');
+  return BOT_USERNAME_RE.test(v) ? v : null;
+}
 
 async function send(ctx, text, keyboard) {
   const opts = { parse_mode: 'HTML', reply_markup: keyboard, link_preview_options: { is_disabled: true } };
@@ -26,8 +33,10 @@ async function send(ctx, text, keyboard) {
 export async function showStore(ctx) {
   const { fee, freeDays } = await billingConfig();
   const { store, pending } = await applicantState(ctx.from.id);
+  const demo = await demoBotUsername();
   let status = '';
   const kb = new InlineKeyboard();
+  if (demo) kb.url('🧪 Test Bot — try a demo store', `https://t.me/${demo}`).row();
   if (store) {
     status = `\n\n✅ <b>You already have a store:</b> @${escapeHtml(store.username)}\nSend /panel there to manage it.`;
     kb.url(`🤖 Open @${store.username}`, `https://t.me/${store.username}`).row();
@@ -54,6 +63,7 @@ export async function showStore(ctx) {
     `1. Tap <b>Apply Now</b>\n` +
     `2. Use your existing bot or create a new one with @BotFather\n` +
     `3. Send us the bot token — we review it and your store goes live` +
+    (demo ? `\n\n👀 <b>Want to see it first?</b> Tap <b>Test Bot</b> to try a live demo store: @${escapeHtml(demo)}` : '') +
     status;
   await send(ctx, text, kb);
 }

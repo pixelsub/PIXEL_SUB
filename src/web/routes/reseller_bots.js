@@ -10,7 +10,8 @@ import {
 } from '../../reseller/bots.js';
 import { processWithdrawal, WithdrawError } from '../../reseller/earnings.js';
 import { billingConfig, subscriptionInfo, grantDays, BillingError, GRACE_DAYS } from '../../reseller/billing.js';
-import { setSettings } from '../../services/settings.js';
+import { setSettings, getSetting } from '../../services/settings.js';
+import { BOT_USERNAME_RE } from '../../bot/store.js';
 import { listPendingApplications, processApplication, ApplicationError } from '../../reseller/applications.js';
 
 const router = asyncRouter((res, e) => fail(res, e));
@@ -74,7 +75,7 @@ router.get('/', async (req, res) => {
   const byId = new Map(bots.map((b) => [b.id, b]));
   res.json({
     applications,
-    billing: { fee: billing.fee, freeDays: billing.freeDays, periodDays: billing.periodDays, graceDays: billing.graceDays, collected: r2(feeSum._sum.amount) },
+    billing: { fee: billing.fee, freeDays: billing.freeDays, periodDays: billing.periodDays, graceDays: billing.graceDays, collected: r2(feeSum._sum.amount), demoBot: await getSetting('reseller_demo_bot') },
     bots: bots.map((b) => {
       const s = saleMap.get(b.id);
       return botOut(b, {
@@ -99,7 +100,13 @@ router.post('/settings', async (req, res) => {
   const freeDays = Number(req.body?.freeDays);
   if (!Number.isFinite(fee) || fee < 0 || fee > 1000) return res.status(400).json({ error: 'Monthly fee must be between 0 and 1000' });
   if (!Number.isInteger(freeDays) || freeDays < 0 || freeDays > 3660) return res.status(400).json({ error: 'Free days must be a whole number between 0 and 3660' });
-  await setSettings({ reseller_monthly_fee: Math.round(fee * 100) / 100, reseller_free_days: freeDays });
+  const data = { reseller_monthly_fee: Math.round(fee * 100) / 100, reseller_free_days: freeDays };
+  if (req.body?.demoBot !== undefined) {
+    const demo = String(req.body.demoBot || '').trim().replace(/^@/, '').replace(/^https?:\/\/t\.me\//i, '');
+    if (demo && !BOT_USERNAME_RE.test(demo)) return res.status(400).json({ error: 'Demo bot: enter a bot username like Pixelsubdemo_bot (or leave it empty to hide the Test Bot button)' });
+    data.reseller_demo_bot = demo;
+  }
+  await setSettings(data);
   res.json({ ok: true, billing: await billingConfig() });
 });
 

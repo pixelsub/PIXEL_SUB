@@ -1818,10 +1818,11 @@ const Views = (() => {
     const bl = d.billing;
     const feeIn = el('input', { type: 'number', min: '0', step: '0.01', value: String(bl.fee) });
     const freeIn = el('input', { type: 'number', min: '0', step: '1', value: String(bl.freeDays) });
+    const demoIn = el('input', { type: 'text', placeholder: 'e.g. Pixelsubdemo_bot', value: bl.demoBot || '' });
     const saveFee = el('button', { class: 'btn btn-primary', text: 'Save' });
     saveFee.onclick = async () => {
       saveFee.disabled = true;
-      try { await API.post('/reseller-bots/settings', { fee: Number(feeIn.value), freeDays: Number(freeIn.value) }); toast('Saved'); resellerBots(); }
+      try { await API.post('/reseller-bots/settings', { fee: Number(feeIn.value), freeDays: Number(freeIn.value), demoBot: demoIn.value }); toast('Saved'); resellerBots(); }
       catch (e) { toast(e.message, 'bad'); saveFee.disabled = false; }
     };
     wrap.appendChild(el('div', { class: 'card', style: 'margin-top:18px' }, [
@@ -1832,6 +1833,7 @@ const Views = (() => {
       el('div', { class: 'form-grid' }, [
         el('label', { class: 'field' }, [el('span', { text: 'Fee per month (USDT)' }), feeIn]),
         el('label', { class: 'field' }, [el('span', { text: 'Free days for new bots' }), freeIn]),
+        el('label', { class: 'field full' }, [el('span', { text: 'Demo bot (🧪 Test Bot button in "Launch Your Own Store")' }), demoIn]),
         el('div', { class: 'hint full', text: 'Changing these does not move dates already set. The new fee applies from each bot\'s next renewal; the free days apply to bots you add from now on.' }),
       ]),
       el('div', { style: 'margin-top:12px' }, [saveFee]),

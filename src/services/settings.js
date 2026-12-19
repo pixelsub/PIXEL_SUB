@@ -30,6 +30,8 @@ export const DEFAULT_SETTINGS = {
   // after a free period counted from the day the bot is added.
   reseller_monthly_fee: '4.5',
   reseller_free_days: '60',
+  // Demo reseller bot shown as "Test Bot" on the Launch Your Own Store screen.
+  reseller_demo_bot: 'Pixelsubdemo_bot',
   // Telegram channel auto-posting (see src/services/channel.js)
   channel_id: '',
   channel_daily_enabled: 'true',
