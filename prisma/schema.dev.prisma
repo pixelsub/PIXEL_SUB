@@ -377,6 +377,23 @@ model ResellerFeePayment {
   @@index([botId, createdAt])
 }
 
+model ResellerApplication {
+  id            Int       @id @default(autoincrement())
+  telegramId    BigInt
+  name          String    @default("")
+  tokenEnc      String
+  botTgId       BigInt
+  botUsername   String
+  status        String    @default("PENDING")
+  note          String?
+  resellerBotId Int?
+  createdAt     DateTime  @default(now())
+  processedAt   DateTime?
+
+  @@index([status])
+  @@index([telegramId])
+}
+
 // One row per delivered reseller-bot order. orderId is unique: an order can
 // credit the reseller at most once, even if delivery runs twice.
 model ResellerEarning {

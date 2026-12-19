@@ -11,6 +11,7 @@ import {
 import { processWithdrawal, WithdrawError } from '../../reseller/earnings.js';
 import { billingConfig, subscriptionInfo, grantDays, BillingError, GRACE_DAYS } from '../../reseller/billing.js';
 import { setSettings } from '../../services/settings.js';
+import { listPendingApplications, processApplication, ApplicationError } from '../../reseller/applications.js';
 
 const router = asyncRouter((res, e) => fail(res, e));
 router.use(requireAuth);
@@ -19,7 +20,7 @@ const r2 = (n) => Math.round(num(n) * 100) / 100;
 const DAY = 24 * 60 * 60 * 1000;
 
 function fail(res, e) {
-  if (e instanceof ResellerBotError || e instanceof WithdrawError || e instanceof BillingError) {
+  if (e instanceof ResellerBotError || e instanceof WithdrawError || e instanceof BillingError || e instanceof ApplicationError) {
     return res.status(e.code === 'not_found' ? 404 : 400).json({ error: e.message });
   }
   logger.error({ err: e.message }, 'reseller bots admin route failed');
@@ -60,17 +61,19 @@ function botOut(b, stats = {}) {
 router.get('/', async (req, res) => {
   const bots = await prisma.resellerBot.findMany({ orderBy: { id: 'asc' } });
   const ids = bots.map((b) => b.id);
-  const [sales, customers, pending, billing, feeSum] = await Promise.all([
+  const [sales, customers, pending, billing, feeSum, applications] = await Promise.all([
     prisma.order.groupBy({ by: ['resellerBotId'], where: { resellerBotId: { in: ids }, status: 'DELIVERED', kind: 'PURCHASE' }, _count: { _all: true }, _sum: { amount: true, resellerProfit: true } }),
     prisma.resellerCustomer.groupBy({ by: ['botId'], where: { botId: { in: ids } }, _count: { _all: true } }),
     prisma.resellerWithdrawal.findMany({ where: { status: 'PENDING' }, orderBy: { createdAt: 'asc' } }),
     billingConfig(),
     prisma.resellerFeePayment.aggregate({ _sum: { amount: true } }),
+    listPendingApplications(),
   ]);
   const saleMap = new Map(sales.map((s) => [s.resellerBotId, s]));
   const custMap = new Map(customers.map((c) => [c.botId, c._count._all]));
   const byId = new Map(bots.map((b) => [b.id, b]));
   res.json({
+    applications,
     billing: { fee: billing.fee, freeDays: billing.freeDays, periodDays: billing.periodDays, graceDays: billing.graceDays, collected: r2(feeSum._sum.amount) },
     bots: bots.map((b) => {
       const s = saleMap.get(b.id);
@@ -155,6 +158,11 @@ router.post('/:id/token', async (req, res) => {
 
 router.delete('/:id', async (req, res) => {
   try { await deleteResellerBot(req.params.id); res.json({ ok: true }); }
+  catch (e) { fail(res, e); }
+});
+
+router.post('/applications/:aid', async (req, res) => {
+  try { res.json({ ok: true, ...(await processApplication(req.params.aid, req.body?.action, { note: req.body?.note })) }); }
   catch (e) { fail(res, e); }
 });
 

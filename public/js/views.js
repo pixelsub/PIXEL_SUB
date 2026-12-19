@@ -1737,6 +1737,27 @@ const Views = (() => {
       statTile({ icon: '🏦', label: 'Owed to Resellers', value: money(totals.owed), delta: `${d.pendingWithdrawals.length} withdrawal(s) waiting`, tint: 'linear-gradient(135deg,#ffb020,#ff5c7a)' }),
     ]));
 
+    // New store applications from the customer bot ("Launch Your Own Store").
+    if (d.applications?.length) {
+      const tb = el('tbody');
+      for (const a of d.applications) {
+        tb.appendChild(el('tr', {}, [
+          el('td', {}, [el('div', { class: 't-strong', text: a.name || '—' }), el('div', { class: 't-muted mono', style: 'font-size:11px', text: a.telegramId })]),
+          el('td', {}, [el('a', { href: `https://t.me/${a.botUsername}`, target: '_blank', text: '@' + a.botUsername })]),
+          el('td', { class: 't-muted', text: timeAgo(a.createdAt) }),
+          el('td', { class: 't-muted', style: 'font-size:12px;max-width:220px', text: a.note ? `Last try: ${truncate(a.note, 90)}` : '' }),
+          el('td', {}, [
+            el('button', { class: 'btn btn-sm btn-good', text: '✓ Approve', onclick: (ev) => doApplication(a, 'approve', ev.target) }), ' ',
+            el('button', { class: 'btn btn-sm btn-danger', text: 'Reject', onclick: (ev) => doApplication(a, 'reject', ev.target) }),
+          ]),
+        ]));
+      }
+      wrap.appendChild(el('div', { class: 'card', style: 'margin-top:18px' }, [
+        el('div', { class: 'card-head' }, [el('div', {}, [el('h3', { text: `🚀 Store applications (${d.applications.length})` }), el('div', { class: 'sub', text: 'Customers who tapped "Launch Your Own Store" in your bot. Approve to start their bot on your server.' })])]),
+        el('div', { class: 'table-wrap' }, [el('table', {}, [el('thead', {}, [el('tr', {}, ['Applicant', 'Their bot', 'Applied', '', ''].map((t) => el('th', { text: t })))]), tb])]),
+      ]));
+    }
+
     // Pending withdrawals first: they are money someone is waiting for.
     if (d.pendingWithdrawals.length) {
       const tb = el('tbody');
@@ -1817,6 +1838,21 @@ const Views = (() => {
     ]));
     wrap.appendChild(el('div', { class: 'hint', style: 'margin:14px 2px', text: 'Reseller cost = your price minus the product\'s "Reseller discount %" (set on the Products page). Resellers can only add a markup on top of your price, never sell below it.' }));
     mount(wrap);
+  }
+
+  async function doApplication(a, action, btn) {
+    let note = '';
+    if (action === 'reject') {
+      const r = prompt(`Reject @${a.botUsername}? Optional reason (sent to the applicant):`, '');
+      if (r === null) return;
+      note = r;
+    } else if (!(await confirmDialog({ title: `Approve @${a.botUsername}?`, message: `The bot starts on your server now and ${a.name || 'the applicant'} becomes its owner (free period first).`, confirmText: 'Approve & start' }))) return;
+    if (btn) btn.disabled = true;
+    try {
+      const r = await API.post(`/reseller-bots/applications/${a.id}`, { action, note });
+      toast(action === 'approve' ? (r.started ? `@${r.botUsername} is live — applicant notified` : `@${r.botUsername} added but not running`) : 'Rejected — applicant notified', action === 'approve' && !r.started ? 'bad' : 'good');
+      resellerBots();
+    } catch (e) { toast(e.message, 'bad'); if (btn) btn.disabled = false; }
   }
 
   async function doWithdrawal(w, action) {

@@ -209,12 +209,10 @@ export async function notifyResellerOwner(botId, text) {
 
 // ---------------------------------------------------------------- admin actions
 
-export async function addResellerBot({ token, ownerTelegramId, ownerName = '' }) {
+// Is this a working bot token we can host? Returns getMe() of the bot.
+export async function checkBotToken(token) {
   token = String(token || '').trim();
   if (!TOKEN_RE.test(token)) throw new ResellerBotError('That does not look like a bot token (it looks like 123456789:AAH…).');
-  const owner = String(ownerTelegramId || '').trim();
-  if (!/^\d{4,15}$/.test(owner)) throw new ResellerBotError("Enter the reseller's numeric Telegram ID (they can get it from @userinfobot).");
-
   let me;
   try { me = await new Bot(token).api.getMe(); }
   catch (e) { throw new ResellerBotError(describe(e)); }
@@ -227,6 +225,14 @@ export async function addResellerBot({ token, ownerTelegramId, ownerName = '' })
   if (await prisma.resellerBot.findUnique({ where: { botTgId: BigInt(me.id) } })) {
     throw new ResellerBotError(`@${me.username} is already added.`);
   }
+  return me;
+}
+
+export async function addResellerBot({ token, ownerTelegramId, ownerName = '' }) {
+  token = String(token || '').trim();
+  const owner = String(ownerTelegramId || '').trim();
+  if (!/^\d{4,15}$/.test(owner)) throw new ResellerBotError("Enter the reseller's numeric Telegram ID (they can get it from @userinfobot).");
+  const me = await checkBotToken(token);
 
   const row = await prisma.resellerBot.create({
     data: {

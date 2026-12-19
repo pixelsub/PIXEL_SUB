@@ -5,6 +5,7 @@ import { registerHandlers } from './handlers.js';
 import { registerAdminHandlers } from './admin.js';
 import { registerWalletHandlers } from './wallet.js';
 import { registerResellerHandlers } from './reseller.js';
+import { registerStoreHandlers } from './store.js';
 import { syncCustomerCommands } from '../services/referrals.js';
 
 export async function startBot() {
@@ -19,6 +20,7 @@ export async function startBot() {
   registerAdminHandlers(bot);
   registerWalletHandlers(bot);
   registerResellerHandlers(bot);
+  registerStoreHandlers(bot); // before registerHandlers: it reads the pasted bot token
   registerHandlers(bot);
 
   // Global error boundary so one bad update never crashes the bot.

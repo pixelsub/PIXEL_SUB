@@ -44,6 +44,7 @@ export function mainMenuKeyboard(isAdmin = false, { referral = true } = {}) {
   // Invite & Earn only while the admin has the referral program switched on.
   if (referral) kb.text('🎁 Invite & Earn', 'ref');
   kb.text('🔌 Reseller API', 'rapi');
+  kb.row().text('🚀 Launch Your Own Store', 'store');
   if (isAdmin) kb.row().text('Admin Panel', 'a:menu').icon(UI.shield);
   return kb;
 }
