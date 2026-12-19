@@ -137,7 +137,9 @@ function buildBot(row, token) {
   return { b, entry };
 }
 
-export async function startResellerBot(id) {
+export async function startResellerBot(id, { retry = false } = {}) {
+  // A fresh start (boot, admin Restart / switch on) gets the full conflict-retry budget.
+  if (!retry) conflictRetries.delete(Number(id));
   await stopResellerBot(id);
   const row = await prisma.resellerBot.findUnique({ where: { id: Number(id) } });
   if (!row) throw new ResellerBotError('Reseller bot not found', 'not_found');
@@ -167,14 +169,48 @@ export async function startResellerBot(id) {
     { scope: { type: 'chat', chat_id: Number(row.ownerTelegramId) } }
   ).catch(() => {});
 
+  // Before start(): a fast polling failure must be able to overwrite this.
+  await setStatus(row.id, 'running');
   b.start({
     drop_pending_updates: true,
-    onStart: (info) => logger.info({ botId: row.id, username: info.username }, '🤝 Reseller bot started'),
-  }).catch((e) => onBotDied(row, e));
+    onStart: (info) => {
+      logger.info({ botId: row.id, username: info.username }, '🤝 Reseller bot started');
+      // Polled fine for a while → forget earlier conflict retries.
+      setTimeout(() => { if (running.get(row.id) === entry) conflictRetries.delete(row.id); }, CONFLICT_RESET_MS).unref?.();
+    },
+  }).catch((e) => onPollingError(row, entry, e));
 
-  await setStatus(row.id, 'running');
   return { started: true };
 }
+
+// During a deploy the old server keeps polling for a few seconds while the new
+// one starts, so Telegram answers 409 ("another getUpdates is running"). That
+// is temporary: wait and try again, and only report the bot as stopped if the
+// conflict lasts several minutes (then something else really uses the token).
+const CONFLICT_WAIT_MS = 15 * 1000;
+const CONFLICT_MAX_RETRIES = 12; // ~3 minutes
+const CONFLICT_RESET_MS = 2 * 60 * 1000;
+const conflictRetries = new Map(); // botId -> retries so far
+
+export const _conflictConfig = { CONFLICT_WAIT_MS, CONFLICT_MAX_RETRIES }; // for tests
+
+async function onPollingError(row, entry, e) {
+  if (running.get(row.id) !== entry) return; // stopped or restarted on purpose
+  const tries = conflictRetries.get(row.id) || 0;
+  if (e instanceof GrammyError && e.error_code === 409 && tries < CONFLICT_MAX_RETRIES) {
+    conflictRetries.set(row.id, tries + 1);
+    logger.warn({ botId: row.id, username: row.username, attempt: tries + 1 }, 'reseller bot: token in use elsewhere (deploy overlap?) — retrying');
+    setTimeout(() => {
+      if (running.get(row.id) !== entry) return; // someone restarted/stopped it meanwhile
+      startResellerBot(row.id, { retry: true }).catch((err) => logger.error({ botId: row.id, err: err.message }, 'reseller bot retry failed'));
+    }, retryDelay()).unref?.();
+    return;
+  }
+  conflictRetries.delete(row.id);
+  await onBotDied(row, e);
+}
+let retryDelay = () => CONFLICT_WAIT_MS;
+export function _setRetryDelayForTests(fn) { retryDelay = fn; }
 
 export async function stopResellerBot(id) {
   const entry = running.get(Number(id));
