@@ -51,25 +51,53 @@ export async function showStore(ctx) {
     `💳 <b>Price</b>\n` +
     `🎁 First <b>${freeDays} days free</b>, then only <b>$${fee} per month</b> — paid from your profit.\n\n` +
     `📝 <b>How to apply</b>\n` +
-    `1. Create a bot with @BotFather (/newbot)\n` +
-    `2. Tap <b>Apply Now</b> and send us the bot token\n` +
-    `3. We review it and your store goes live` +
+    `1. Tap <b>Apply Now</b>\n` +
+    `2. Use your existing bot or create a new one with @BotFather\n` +
+    `3. Send us the bot token — we review it and your store goes live` +
     status;
   await send(ctx, text, kb);
 }
 
+const SECURE_NOTE = `🔒 Your token is stored encrypted and is only used to run your shop bot. Don't share it with anyone else.`;
+const tokenKeyboard = () => new InlineKeyboard()
+  .url('Open @BotFather', 'https://t.me/BotFather').row()
+  .text('⬅️ Back', 'store:apply').text('✖️ Cancel', 'store:cancel');
+
+// Step 1: do they already have a bot, or make a new one?
 async function startApply(ctx) {
   const { store, pending } = await applicantState(ctx.from.id);
   if (store || pending) return showStore(ctx);
-  awaitingToken.set(String(ctx.from.id), Date.now() + WAIT_MS);
+  awaitingToken.delete(String(ctx.from.id));
   const text =
-    `🤖 <b>Send your bot token</b>\n\n` +
-    `1. Open @BotFather and send <code>/newbot</code>\n` +
-    `2. Choose a name and a username for your shop bot\n` +
-    `3. BotFather replies with a <b>token</b> like\n<code>123456789:AAH…</code>\n` +
-    `4. Copy it and <b>send it here</b> as a message\n\n` +
-    `🔒 Your token is stored encrypted and is only used to run your shop bot. Don't share it with anyone else.`;
-  await send(ctx, text, new InlineKeyboard().url('Open @BotFather', 'https://t.me/BotFather').row().text('✖️ Cancel', 'store:cancel'));
+    `🤖 <b>Your shop bot</b>\n\n` +
+    `Your store runs on your own Telegram bot.\n\n` +
+    `Do you <b>already have a bot</b>, or do you want to <b>create a new one</b>?`;
+  await send(ctx, text, new InlineKeyboard()
+    .text('✅ I already have a bot', 'store:have').row()
+    .text('🆕 Create a new bot', 'store:new').row()
+    .text('✖️ Cancel', 'store:cancel'));
+}
+
+// Step 2: how to get the token, then wait for it.
+async function askToken(ctx, hasBot) {
+  const { store, pending } = await applicantState(ctx.from.id);
+  if (store || pending) return showStore(ctx);
+  awaitingToken.set(String(ctx.from.id), Date.now() + WAIT_MS);
+  const text = hasBot
+    ? `✅ <b>Send your bot's API token</b>\n\n` +
+      `1. Open @BotFather and send <code>/mybots</code>\n` +
+      `2. Choose your bot → <b>API Token</b>\n` +
+      `3. Copy the token (it looks like <code>123456789:AAH…</code>)\n` +
+      `4. <b>Send it here</b> as a message\n\n` +
+      `⚠️ Your bot will then run on our server as your shop. If it is used by another program now, that program will stop working with it.\n\n` +
+      SECURE_NOTE
+    : `🆕 <b>Create your bot</b>\n\n` +
+      `1. Open @BotFather and send <code>/newbot</code>\n` +
+      `2. Choose a name (e.g. <i>Rahim Digital Store</i>) and a username ending in <code>bot</code>\n` +
+      `3. BotFather replies with a <b>token</b> like <code>123456789:AAH…</code>\n` +
+      `4. Copy it and <b>send it here</b> as a message\n\n` +
+      SECURE_NOTE;
+  await send(ctx, text, tokenKeyboard());
 }
 
 async function handleTokenText(ctx, next) {
@@ -118,6 +146,8 @@ export function registerStoreHandlers(bot) {
   bot.command('store', showStore);
   bot.callbackQuery('store', async (ctx) => { await ctx.answerCallbackQuery().catch(() => {}); await showStore(ctx); });
   bot.callbackQuery('store:apply', async (ctx) => { await ctx.answerCallbackQuery().catch(() => {}); await startApply(ctx); });
+  bot.callbackQuery('store:have', async (ctx) => { await ctx.answerCallbackQuery().catch(() => {}); await askToken(ctx, true); });
+  bot.callbackQuery('store:new', async (ctx) => { await ctx.answerCallbackQuery().catch(() => {}); await askToken(ctx, false); });
   bot.callbackQuery('store:cancel', async (ctx) => {
     awaitingToken.delete(String(ctx.from.id));
     await ctx.answerCallbackQuery({ text: 'Cancelled' }).catch(() => {});
