@@ -315,23 +315,79 @@
     ]));
   }
 
+  let customerQuery = '';
   async function customers(page = 1) {
     mount(spinner());
     let d;
-    try { d = await api('GET', `/customers?page=${page}`); } catch (e) { return mount(errorCard(e)); }
-    if (!d.customers.length) return mount(card('Customers', null, el('div', { class: 'empty' }, [el('span', { class: 'em', text: '👥' }), el('div', { text: 'Nobody has used your bot yet.' })])));
+    try { d = await api('GET', `/customers?page=${page}${customerQuery ? `&q=${encodeURIComponent(customerQuery)}` : ''}`); } catch (e) { return mount(errorCard(e)); }
+
+    const search = el('input', { type: 'search', placeholder: 'Search name, @username or Telegram ID', style: 'max-width:340px' });
+    search.value = customerQuery;
+    search.addEventListener('keydown', (e) => { if (e.key === 'Enter') { customerQuery = search.value.trim(); customers(1); } });
+    const searchRow = el('div', { style: 'display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap' }, [
+      search,
+      el('button', { class: 'btn btn-sm', text: 'Search', onclick: () => { customerQuery = search.value.trim(); customers(1); } }),
+      customerQuery ? el('button', { class: 'btn btn-sm btn-ghost', text: 'Clear', onclick: () => { customerQuery = ''; customers(1); } }) : null,
+    ]);
+
+    if (!d.customers.length) {
+      return mount(card('Customers', null, [searchRow, el('div', { class: 'empty' }, [el('span', { class: 'em', text: '👥' }), el('div', { text: customerQuery ? 'No customer matches that search.' : 'Nobody has used your bot yet.' })])]));
+    }
     const tb = el('tbody');
     for (const c of d.customers) {
-      tb.appendChild(el('tr', {}, [
-        el('td', {}, [el('div', { class: 't-strong', text: c.name }), c.username ? el('div', { class: 't-muted', text: '@' + c.username }) : null]),
+      tb.appendChild(el('tr', { style: 'cursor:pointer', onclick: () => customerDetail(c.id) }, [
+        el('td', {}, [el('div', { class: 't-strong', text: c.name }), el('div', { class: 't-muted', style: 'font-size:12px', text: [c.username ? '@' + c.username : null, c.telegramId].filter(Boolean).join(' · ') })]),
+        el('td', { class: 't-strong', text: money(c.balance) }),
         el('td', { text: num(c.orders) }), el('td', { text: money(c.spent) }),
-        el('td', { class: 't-muted', text: dateTime(c.firstSeenAt) }), el('td', { class: 't-muted', text: timeAgo(c.lastSeenAt) }),
+        el('td', { style: 'color:var(--good)', text: money(c.profit) }),
+        el('td', { class: 't-muted', text: c.lastOrderAt ? timeAgo(c.lastOrderAt) : '—' }),
+        el('td', { class: 't-muted', text: timeAgo(c.lastSeenAt) }),
+        el('td', {}, [el('span', { class: 'hint', text: '›' })]),
       ]));
     }
-    mount(card('Customers', 'People who have used your bot', [
-      el('div', { class: 'table-wrap' }, [el('table', {}, [el('thead', {}, [el('tr', {}, ['Customer', 'Orders', 'Spent', 'First seen', 'Last seen'].map((t) => el('th', { text: t })))]), tb])]),
+    mount(card('Customers', `${num(d.total)} people have used your bot · tap a customer for details`, [
+      searchRow,
+      el('div', { class: 'table-wrap' }, [el('table', {}, [el('thead', {}, [el('tr', {}, ['Customer', 'Balance', 'Orders', 'Spent', 'Your profit', 'Last order', 'Last seen', ''].map((t) => el('th', { text: t })))]), tb])]),
       pager(d, customers),
     ]));
+  }
+
+  async function customerDetail(id) {
+    modal({ title: 'Customer', body: el('div', {}, [spinner()]), wide: true });
+    let d;
+    try { d = await api('GET', `/customers/${id}`); } catch (e) { closeModal(); return toast(e.message, 'bad'); }
+    const c = d.customer;
+    const body = el('div');
+    body.appendChild(el('div', { class: 'grid cols-4' }, [
+      stat('💳', 'Balance', money(c.balance), `${num(c.topups)} top-ups · ${money(c.toppedUp)}`),
+      stat('🧾', 'Orders', num(c.orders), 'delivered'),
+      stat('💵', 'Spent', money(c.spent), 'in your bot'),
+      stat('💰', 'Your profit', money(c.profit), 'from this customer'),
+    ]));
+    body.appendChild(el('div', { class: 'kv', style: 'margin-top:16px' }, [
+      el('div', { class: 'k', text: 'Name' }), el('div', { class: 'v', text: c.name }),
+      el('div', { class: 'k', text: 'Username' }), el('div', { class: 'v' }, [c.username ? el('a', { href: `https://t.me/${c.username}`, target: '_blank', text: '@' + c.username }) : el('span', { text: '—' })]),
+      el('div', { class: 'k', text: 'Telegram ID' }), el('div', { class: 'v mono', text: c.telegramId || '—' }),
+      el('div', { class: 'k', text: 'First seen' }), el('div', { class: 'v', text: dateTime(c.firstSeenAt) }),
+      el('div', { class: 'k', text: 'Last seen' }), el('div', { class: 'v', text: `${dateTime(c.lastSeenAt)} (${timeAgo(c.lastSeenAt)})` }),
+    ]));
+    body.appendChild(el('h3', { text: 'Recent orders', style: 'margin:18px 0 8px' }));
+    if (!d.orders.length) body.appendChild(el('div', { class: 'hint', text: 'No orders yet.' }));
+    else {
+      const tb = el('tbody');
+      for (const o of d.orders) {
+        tb.appendChild(el('tr', {}, [
+          el('td', { class: 'mono', text: o.publicId }), el('td', { text: o.items }),
+          el('td', {}, [el('span', { class: `badge ${o.status}`, text: o.status })]),
+          el('td', { text: o.method === 'BALANCE' ? 'Balance' : o.method }),
+          el('td', { text: money(o.amount) }),
+          el('td', { style: 'color:var(--good)', text: o.kind === 'TOPUP' ? '—' : money(o.profit) }),
+          el('td', { class: 't-muted', text: dateTime(o.createdAt) }),
+        ]));
+      }
+      body.appendChild(el('div', { class: 'table-wrap' }, [el('table', {}, [el('thead', {}, [el('tr', {}, ['Order', 'Items', 'Status', 'Paid with', 'Amount', 'Your profit', 'Time'].map((t) => el('th', { text: t })))]), tb])]));
+    }
+    modal({ title: c.name, subtitle: 'Customer of your bot', body, wide: true });
   }
 
   // ---------------------------------------------------------------- withdraw

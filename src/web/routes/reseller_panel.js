@@ -269,34 +269,98 @@ router.get('/orders', async (req, res) => {
   });
 });
 
+const customerName = (u) => [u?.firstName, u?.lastName].filter(Boolean).join(' ') || 'Customer';
+
+// Customers of this bot only. ?q= searches name, @username or Telegram ID.
 router.get('/customers', async (req, res) => {
   const page = pageOf(req.query);
+  const q = String(req.query.q || '').trim().replace(/^@/, '').slice(0, 64);
   const where = { botId: req.rbot.id };
+  if (q) {
+    // Only among this bot's customers.
+    const mine = (await prisma.resellerCustomer.findMany({ where: { botId: req.rbot.id }, select: { userId: true } })).map((r) => r.userId);
+    const M = config.database.searchMode;
+    const or = [
+      { username: { contains: q, mode: M } },
+      { firstName: { contains: q, mode: M } },
+      { lastName: { contains: q, mode: M } },
+    ];
+    if (/^\d{4,15}$/.test(q)) or.push({ telegramId: BigInt(q) });
+    const found = await prisma.user.findMany({ where: { id: { in: mine }, OR: or }, select: { id: true } });
+    where.userId = { in: found.map((u) => u.id) };
+  }
   const [total, rows] = await Promise.all([
     prisma.resellerCustomer.count({ where }),
     prisma.resellerCustomer.findMany({ where, orderBy: { lastSeenAt: 'desc' }, skip: (page - 1) * PAGE, take: PAGE }),
   ]);
   const ids = rows.map((r) => r.userId);
-  const [users, spend] = await Promise.all([
-    prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, username: true, firstName: true, lastName: true } }),
-    prisma.order.groupBy({ by: ['userId'], where: { userId: { in: ids }, resellerBotId: req.rbot.id, status: 'DELIVERED', kind: 'PURCHASE' }, _count: { _all: true }, _sum: { amount: true } }),
+  const [users, spend, last] = await Promise.all([
+    prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, username: true, firstName: true, lastName: true, telegramId: true } }),
+    prisma.order.groupBy({ by: ['userId'], where: { userId: { in: ids }, resellerBotId: req.rbot.id, status: 'DELIVERED', kind: 'PURCHASE' }, _count: { _all: true }, _sum: { amount: true, resellerProfit: true } }),
+    prisma.order.groupBy({ by: ['userId'], where: { userId: { in: ids }, resellerBotId: req.rbot.id, kind: 'PURCHASE', status: { in: ['PAID', 'DELIVERED'] } }, _max: { createdAt: true } }),
   ]);
   const uMap = new Map(users.map((u) => [u.id, u]));
   const sMap = new Map(spend.map((s) => [s.userId, s]));
+  const lMap = new Map(last.map((l) => [l.userId, l._max.createdAt]));
   res.json({
     page, pages: Math.max(1, Math.ceil(total / PAGE)), total,
     customers: rows.map((r) => {
       const u = uMap.get(r.userId) || {};
       const s = sMap.get(r.userId);
       return {
-        name: [u.firstName, u.lastName].filter(Boolean).join(' ') || 'Customer',
+        id: r.userId,
+        name: customerName(u),
         username: u.username || null,
+        telegramId: u.telegramId ? u.telegramId.toString() : null,
+        balance: r2(r.balance),
         orders: s?._count._all || 0,
         spent: r2(s?._sum.amount),
+        profit: r2(s?._sum.resellerProfit),
+        lastOrderAt: lMap.get(r.userId) || null,
         firstSeenAt: r.firstSeenAt,
         lastSeenAt: r.lastSeenAt,
       };
     }),
+  });
+});
+
+// One customer: details, wallet in this bot, and their recent orders here.
+router.get('/customers/:userId', async (req, res) => {
+  const userId = Number(req.params.userId);
+  if (!Number.isInteger(userId)) throw new PanelError('Customer not found');
+  const link = await prisma.resellerCustomer.findUnique({ where: { botId_userId: { botId: req.rbot.id, userId } } });
+  if (!link) return res.status(404).json({ error: 'Customer not found' });
+  const where = { userId, resellerBotId: req.rbot.id };
+  const [u, stats, topups, orders] = await Promise.all([
+    prisma.user.findUnique({ where: { id: userId }, select: { username: true, firstName: true, lastName: true, telegramId: true } }),
+    prisma.order.aggregate({ where: { ...where, kind: 'PURCHASE', status: 'DELIVERED' }, _count: { _all: true }, _sum: { amount: true, resellerProfit: true } }),
+    prisma.order.aggregate({ where: { ...where, kind: 'TOPUP', status: 'DELIVERED' }, _count: { _all: true }, _sum: { amount: true } }),
+    prisma.order.findMany({
+      where: { ...where, status: { in: ['PAID', 'DELIVERED', 'REFUNDED'] } }, orderBy: { createdAt: 'desc' }, take: 20,
+      include: { items: { select: { productName: true, quantity: true } } },
+    }),
+  ]);
+  res.json({
+    customer: {
+      id: userId,
+      name: customerName(u),
+      username: u?.username || null,
+      telegramId: u?.telegramId ? u.telegramId.toString() : null,
+      balance: r2(link.balance),
+      spent: r2(stats._sum.amount),
+      orders: stats._count._all,
+      profit: r2(stats._sum.resellerProfit),
+      topups: topups._count._all,
+      toppedUp: r2(topups._sum.amount),
+      firstSeenAt: link.firstSeenAt,
+      lastSeenAt: link.lastSeenAt,
+    },
+    orders: orders.map((o) => ({
+      publicId: o.publicId, kind: o.kind, status: o.status, method: o.method, amount: r2(o.amount),
+      profit: o.kind === 'PURCHASE' && o.status === 'DELIVERED' ? r2(o.resellerProfit) : 0,
+      items: o.kind === 'TOPUP' ? 'Wallet top-up' : o.items.map((i) => `${i.productName} ×${i.quantity}`).join(', '),
+      createdAt: o.createdAt,
+    })),
   });
 });
 
