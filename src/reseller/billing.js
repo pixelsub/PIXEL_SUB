@@ -41,7 +41,7 @@ export async function paidUntilOf(bot) {
 
 // Can customers use this bot right now? (pure: works on a tenant object)
 export function isClosedForNonPayment(bot, now = Date.now()) {
-  if (!bot?.paidUntil) return false;
+  if (!bot?.paidUntil || bot.isOwnBrand) return false;
   return new Date(bot.paidUntil).getTime() + GRACE_DAYS * DAY < now;
 }
 
@@ -71,7 +71,7 @@ export class BillingError extends Error {
 // and a "Pay now" click) can never charge twice for the same period.
 export async function chargeMonth(botId) {
   const bot = await prisma.resellerBot.findUnique({ where: { id: Number(botId) } });
-  if (!bot) throw new BillingError('Reseller bot not found', 'not_found');
+  if (!bot || bot.isOwnBrand) throw new BillingError('Reseller bot not found', 'not_found');
   const { fee } = await billingConfig();
   const oldUntil = await paidUntilOf(bot);
   const start = new Date(Math.max(oldUntil.getTime(), Date.now()));
@@ -120,7 +120,7 @@ export async function grantDays(botId, days) {
   days = Math.floor(Number(days));
   if (!(days > 0 && days <= 3660)) throw new BillingError('Days must be between 1 and 3660');
   const bot = await prisma.resellerBot.findUnique({ where: { id: Number(botId) } });
-  if (!bot) throw new BillingError('Reseller bot not found', 'not_found');
+  if (!bot || bot.isOwnBrand) throw new BillingError('Reseller bot not found', 'not_found');
   const start = new Date(Math.max((await paidUntilOf(bot)).getTime(), Date.now()));
   const end = new Date(start.getTime() + days * DAY);
   await prisma.resellerBot.update({ where: { id: bot.id }, data: { paidUntil: end } });
@@ -154,7 +154,7 @@ function once(botId, kind) {
 }
 
 export async function billingTick() {
-  const bots = await prisma.resellerBot.findMany({ where: { isActive: true } });
+  const bots = await prisma.resellerBot.findMany({ where: { isActive: true, isOwnBrand: false } });
   const { fee } = await billingConfig();
   for (const bot of bots) {
     try {

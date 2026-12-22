@@ -13,6 +13,7 @@
     broadcast: { title: 'Broadcast', render: Views.broadcast },
     suppliers: { title: 'Suppliers', render: Views.suppliers },
     api: { title: 'Reseller API', render: Views.apiKeys },
+    brands: { title: 'Brands', render: Views.brands },
     'reseller-bots': { title: 'Reseller Bots', render: Views.resellerBots },
     settings: { title: 'Settings', render: Views.settings },
   };

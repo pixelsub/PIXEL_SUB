@@ -13,12 +13,11 @@ import { consumePanelLoginToken, refreshResellerBot } from '../../reseller/bots.
 import { running } from '../../reseller/registry.js';
 import { resellerCost, resellerSellPrice, hiddenProductIds } from '../../reseller/context.js';
 import { requestWithdrawal, WithdrawError, MIN_WITHDRAWAL, WITHDRAW_METHODS } from '../../reseller/earnings.js';
+import { BrandingError as PanelError, clean, parseBranding, parseLogo } from '../../reseller/branding.js';
 import { subscriptionInfo, chargeMonth, BillingError } from '../../reseller/billing.js';
 
 const COOKIE = 'reseller_session';
 const r2 = (n) => Math.round(num(n) * 100) / 100;
-
-class PanelError extends Error {}
 
 function onError(res, e) {
   if (e instanceof PanelError || e instanceof WithdrawError) return res.status(400).json({ error: e.message });
@@ -50,7 +49,7 @@ router.use(async (req, res, next) => {
     const p = jwt.verify(req.cookies?.[COOKIE] || '', config.admin.jwtSecret);
     if (p.role !== 'reseller' || !p.rb) throw new Error('bad');
     const bot = await prisma.resellerBot.findUnique({ where: { id: Number(p.rb) } });
-    if (!bot) throw new Error('gone');
+    if (!bot || bot.isOwnBrand) throw new Error('gone');
     req.rbot = bot;
     next();
   } catch {
@@ -124,32 +123,9 @@ router.get('/me', async (req, res) => {
 
 // ---------------------------------------------------------------- branding
 
-const clean = (v, max) => String(v ?? '').replace(/\r\n?/g, '\n').trim().slice(0, max);
-
-function cleanUrl(v, label) {
-  const s = clean(v, 300);
-  if (!s) return '';
-  if (!/^https:\/\/[^\s<>"]+$/i.test(s)) throw new PanelError(`${label} must be a link starting with https://`);
-  return s;
-}
-
 router.put('/branding', async (req, res) => {
   const b = req.body || {};
-  // Only fields that were sent are changed.
-  const has = (k) => b[k] !== undefined;
-  const data = {};
-  if (has('shopName')) {
-    data.shopName = clean(b.shopName, 60);
-    if (/[<>&]/.test(data.shopName)) throw new PanelError('Shop name cannot contain < > or &');
-  }
-  if (has('supportUsername')) {
-    data.supportUsername = clean(b.supportUsername, 40).replace(/^@/, '').replace(/^https?:\/\/t\.me\//i, '');
-    if (data.supportUsername && !/^[A-Za-z][A-Za-z0-9_]{3,31}$/.test(data.supportUsername)) throw new PanelError('Support username should look like @yourname');
-  }
-  const TEXT_MAX = { welcomeMessage: 1500, shopIntro: 800, supportText: 1500, faqText: 3000, paidMessage: 800, extraContact: 200 };
-  for (const [k, max] of Object.entries(TEXT_MAX)) if (has(k)) data[k] = clean(b[k], max);
-  if (has('channelUrl')) data.channelUrl = cleanUrl(b.channelUrl, 'Channel link');
-  if (has('websiteUrl')) data.websiteUrl = cleanUrl(b.websiteUrl, 'Website link');
+  const data = parseBranding(b);
   const updated = await prisma.resellerBot.update({ where: { id: req.rbot.id }, data });
   await refreshResellerBot(updated.id);
 
@@ -184,16 +160,11 @@ router.get('/bot-profile', async (req, res) => {
 });
 
 // Logo: a data URL (png / jpeg / webp, up to 500 KB).
-const LOGO_TYPES = { 'image/png': true, 'image/jpeg': true, 'image/webp': true };
 router.post('/logo', async (req, res) => {
-  const m = /^data:(image\/[a-z]+);base64,([A-Za-z0-9+/=]+)$/.exec(String(req.body?.dataUrl || ''));
-  if (!m || !LOGO_TYPES[m[1]]) throw new PanelError('Upload a PNG, JPG or WEBP image');
-  const bytes = Buffer.from(m[2], 'base64');
-  if (bytes.length < 100) throw new PanelError('That image looks empty');
-  if (bytes.length > 500 * 1024) throw new PanelError('Image is too large (max 500 KB)');
+  const logo = parseLogo(req.body?.dataUrl);
   const updated = await prisma.resellerBot.update({
     where: { id: req.rbot.id },
-    data: { logoData: m[2], logoMime: m[1], logoVersion: { increment: 1 } },
+    data: { ...logo, logoVersion: { increment: 1 } },
   });
   await refreshResellerBot(updated.id);
   res.json({ ok: true, bot: profile(updated) });

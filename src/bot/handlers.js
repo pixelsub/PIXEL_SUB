@@ -641,9 +641,15 @@ async function doCancel(ctx, orderId) {
   await showShop(ctx);
 }
 
+// In one of the owner's own brand bots a customer only sees orders made there.
+const orderScope = () => {
+  const tenant = currentTenant();
+  return tenant?.isOwnBrand ? { resellerBotId: tenant.id } : {};
+};
+
 async function showOrders(ctx) {
   const orders = await prisma.order.findMany({
-    where: { userId: ctx.dbUser.id },
+    where: { userId: ctx.dbUser.id, ...orderScope() },
     orderBy: { createdAt: 'desc' },
     take: 10,
   });

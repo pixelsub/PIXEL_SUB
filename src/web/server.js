@@ -21,6 +21,7 @@ import publicApiRoutes from './routes/public_api.js';
 import supplierRoutes from './routes/suppliers.js';
 import channelRoutes from './routes/channel.js';
 import resellerBotRoutes from './routes/reseller_bots.js';
+import brandRoutes from './routes/brands.js';
 import resellerPanelRoutes from './routes/reseller_panel.js';
 import prisma from '../db.js';
 
@@ -55,6 +56,7 @@ export function createServer() {
   app.use('/api/suppliers', supplierRoutes);
   app.use('/api/channel', channelRoutes);
   app.use('/api/reseller-bots', resellerBotRoutes);
+  app.use('/api/brands', brandRoutes);
 
   // Reseller panel API (resellers log in with a one-time link from their bot)
   app.use('/api/reseller', resellerPanelRoutes);

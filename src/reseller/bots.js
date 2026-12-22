@@ -82,7 +82,7 @@ async function onBotDied(row, e) {
   await setStatus(row.id, 'error', msg);
   logger.error({ botId: row.id, username: row.username, err: msg }, 'reseller bot stopped');
   const { notifyAdmins } = await import('../bot/delivery.js');
-  await notifyAdmins(`⚠️ <b>Reseller bot @${row.username} stopped</b>\n${msg}`).catch(() => {});
+  await notifyAdmins(`⚠️ <b>${row.isOwnBrand ? 'Brand' : 'Reseller'} bot @${row.username} stopped</b>\n${msg}`).catch(() => {});
 }
 
 function buildBot(row, token) {
@@ -97,7 +97,8 @@ function buildBot(row, token) {
     // The shop's admins are ordinary customers in a reseller's bot.
     ctx.isAdmin = false;
     ctx.tenant = entry.tenant;
-    const isOwner = String(ctx.from?.id) === String(entry.tenant.ownerTelegramId);
+    // Own brands have no owner: they are managed in the shop's admin panel.
+    const isOwner = !entry.tenant.isOwnBrand && String(ctx.from?.id) === String(entry.tenant.ownerTelegramId);
     ctx.isResellerOwner = isOwner; // owner sees an Admin Panel button in the menu
     // Monthly fee unpaid past the grace period: closed for customers. The
     // owner keeps full access so they can top up and pay in /panel.
@@ -122,11 +123,13 @@ function buildBot(row, token) {
       { parse_mode: 'HTML', reply_markup: new InlineKeyboard().url('🛠 Open Admin Panel', url) }
     );
   };
-  b.command('panel', sendPanelLink);
-  b.callbackQuery('rpanel', async (ctx) => {
-    await ctx.answerCallbackQuery().catch(() => {});
-    await sendPanelLink(ctx);
-  });
+  if (!row.isOwnBrand) {
+    b.command('panel', sendPanelLink);
+    b.callbackQuery('rpanel', async (ctx) => {
+      await ctx.answerCallbackQuery().catch(() => {});
+      await sendPanelLink(ctx);
+    });
+  }
 
   registerWalletHandlers(b);
   registerHandlers(b);
@@ -164,10 +167,12 @@ export async function startResellerBot(id, { retry = false } = {}) {
     { command: 'orders', description: 'My orders' },
     { command: 'help', description: 'Support & help' },
   ]).catch(() => {});
-  await b.api.setMyCommands(
-    [{ command: 'panel', description: '🛠 My reseller panel' }, { command: 'start', description: 'Open the shop' }],
-    { scope: { type: 'chat', chat_id: Number(row.ownerTelegramId) } }
-  ).catch(() => {});
+  if (!row.isOwnBrand) {
+    await b.api.setMyCommands(
+      [{ command: 'panel', description: '🛠 My reseller panel' }, { command: 'start', description: 'Open the shop' }],
+      { scope: { type: 'chat', chat_id: Number(row.ownerTelegramId) } }
+    ).catch(() => {});
+  }
 
   // Before start(): a fast polling failure must be able to overwrite this.
   await setStatus(row.id, 'running');
@@ -298,6 +303,37 @@ export async function addResellerBot({ token, ownerTelegramId, ownerName = '' })
   return { id: row.id, username: me.username, ...res };
 }
 
+// Texts a new brand starts with, so it never shows the main shop's own
+// support / FAQ text (which can name the main shop). Editable in admin → Brands.
+const BRAND_DEFAULT_TEXTS = {
+  welcomeMessage: '👋 **Welcome to {shop_name}!**\n\nBrowse our digital products below. Instant delivery and 24/7 support.',
+  shopIntro: '🛒 **Shop — Choose a Product**\n\nTap a product to see details and pick your quantity. 👇',
+  supportText: '💬 **Support**\n\nNeed help with an order or have a question? Message our support team.',
+  faqText: 'ℹ️ **FAQ**\n\n**How does delivery work?**\nAfter your payment is confirmed, your product is delivered here automatically.\n\n**Need help?**\nTap Support in the menu.',
+  paidMessage: '✅ **Payment confirmed!**\n\nThank you for your purchase. Your items are below. 👇',
+};
+
+// Add one of the shop owner's own brands: a bot that sells the same products
+// and stock under another name, with its own prices.
+export async function addBrandBot({ token, branding = {} }) {
+  token = String(token || '').trim();
+  const me = await checkBotToken(token);
+  const row = await prisma.resellerBot.create({
+    data: {
+      ...BRAND_DEFAULT_TEXTS,
+      ...branding,
+      shopName: branding.shopName || String(me.first_name || me.username).replace(/[<>&]/g, '').slice(0, 60),
+      tokenEnc: encryptSecret(token),
+      botTgId: BigInt(me.id),
+      username: me.username,
+      ownerTelegramId: 0n,
+      isOwnBrand: true,
+    },
+  });
+  const res = await startResellerBot(row.id);
+  return { id: row.id, username: me.username, ...res };
+}
+
 export async function updateResellerToken(id, token) {
   token = String(token || '').trim();
   if (!TOKEN_RE.test(token)) throw new ResellerBotError('That does not look like a bot token.');
@@ -327,6 +363,14 @@ export async function deleteResellerBot(id) {
   if (Number(row.balance) > 0) throw new ResellerBotError('This reseller still has profit balance. Pay it out (or switch the bot off instead of deleting).');
   if (await prisma.resellerWithdrawal.count({ where: { botId: row.id, status: 'PENDING' } })) {
     throw new ResellerBotError('This reseller has a pending withdrawal. Process it first.');
+  }
+  // A brand's sales report and its customers' wallets hang off this row.
+  if (row.isOwnBrand) {
+    const [orders, wallets] = await Promise.all([
+      prisma.order.count({ where: { resellerBotId: row.id } }),
+      prisma.resellerCustomer.count({ where: { botId: row.id, balance: { gt: 0 } } }),
+    ]);
+    if (orders || wallets) throw new ResellerBotError('This brand already has orders or customer balances. Switch it off instead of deleting it.');
   }
   await stopResellerBot(id);
   await prisma.resellerBot.delete({ where: { id: Number(id) } });
