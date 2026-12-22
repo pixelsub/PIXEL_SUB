@@ -60,7 +60,8 @@ function botOut(b, stats = {}) {
 }
 
 router.get('/', async (req, res) => {
-  const bots = await prisma.resellerBot.findMany({ orderBy: { id: 'asc' } });
+  // The owner's own brands have their own page (routes/brands.js).
+  const bots = await prisma.resellerBot.findMany({ where: { isOwnBrand: false }, orderBy: { id: 'asc' } });
   const ids = bots.map((b) => b.id);
   const [sales, customers, pending, billing, feeSum, applications] = await Promise.all([
     prisma.order.groupBy({ by: ['resellerBotId'], where: { resellerBotId: { in: ids }, status: 'DELIVERED', kind: 'PURCHASE' }, _count: { _all: true }, _sum: { amount: true, resellerProfit: true } }),

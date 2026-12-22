@@ -341,6 +341,11 @@ model ResellerBot {
   // Pricing: sell price = shop price × (1 + markupPct/100); never below the shop price.
   markupPct       Float   @default(0)
   hiddenProducts  String    @default("") // comma-separated product ids hidden in this bot
+  // The shop owner's own extra brand (admin → Brands), not a reseller: no
+  // monthly fee, no profit wallet, no /panel. markupPct may be negative there,
+  // and priceOverrides (JSON {"productId": price}) sets fixed prices.
+  isOwnBrand      Boolean   @default(false)
+  priceOverrides  String    @default("")
   // Branding (empty = use the shop's default text)
   shopName        String    @default("")
   welcomeMessage  String    @default("")

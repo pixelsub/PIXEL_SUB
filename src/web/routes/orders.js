@@ -10,7 +10,13 @@ import * as nowpayments from '../../payments/nowpayments.js';
 const router = express.Router();
 router.use(requireAuth);
 
-function serializeOrder(o, full = false) {
+// Names of the owner's own brands by bot id, to label orders placed there.
+async function brandNames() {
+  const rows = await prisma.resellerBot.findMany({ where: { isOwnBrand: true }, select: { id: true, shopName: true, username: true } });
+  return new Map(rows.map((b) => [b.id, b.shopName || `@${b.username}`]));
+}
+
+function serializeOrder(o, full = false, brands = null) {
   const base = {
     id: o.id,
     publicId: o.publicId,
@@ -18,6 +24,7 @@ function serializeOrder(o, full = false) {
     method: o.method,
     amount: num(o.amount),
     currency: o.currency,
+    brand: brands?.get(o.resellerBotId) || null,
     payCurrency: o.payCurrency,
     payAmount: o.payAmount,
     network: o.network,
@@ -72,7 +79,7 @@ router.get('/', async (req, res) => {
     }
   }
 
-  const [total, orders] = await Promise.all([
+  const [total, orders, brands] = await Promise.all([
     prisma.order.count({ where }),
     prisma.order.findMany({
       where,
@@ -81,6 +88,7 @@ router.get('/', async (req, res) => {
       take: pageSize,
       include: { user: true, items: { include: { stock: true } } },
     }),
+    brandNames(),
   ]);
 
   res.json({
@@ -88,7 +96,7 @@ router.get('/', async (req, res) => {
     page,
     pageSize,
     pages: Math.ceil(total / pageSize),
-    orders: orders.map((o) => serializeOrder(o)),
+    orders: orders.map((o) => serializeOrder(o, false, brands)),
   });
 });
 
@@ -102,7 +110,7 @@ router.get('/:id', async (req, res) => {
     },
   });
   if (!order) return res.status(404).json({ error: 'Not found' });
-  res.json({ order: serializeOrder(order, true) });
+  res.json({ order: serializeOrder(order, true, await brandNames()) });
 });
 
 // Force a status re-check against the payment provider. For NOWPayments the

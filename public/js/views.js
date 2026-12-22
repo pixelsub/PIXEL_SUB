@@ -224,7 +224,7 @@ const Views = (() => {
     const tb = el('tbody');
     for (const o of orders) {
       tb.appendChild(el('tr', { style: 'cursor:pointer', onclick: () => orderDetail(o.id) }, [
-        el('td', { class: 'mono t-strong', text: o.publicId }),
+        el('td', { class: 'mono t-strong' }, [o.publicId, o.brand ? el('div', { class: 't-muted', style: 'font-size:11px', text: '🏪 ' + o.brand }) : null]),
         el('td', {}, [customerCell(o.user)]),
         el('td', { class: 't-muted', text: truncate(o.summary, 40) }),
         el('td', { class: 't-strong', text: money(o.amount, o.currency) }),
@@ -559,6 +559,7 @@ const Views = (() => {
     const kv = el('div', { class: 'kv' }, [
       el('div', { class: 'k', text: 'Order ID' }), el('div', { class: 'v mono', text: o.publicId }),
       el('div', { class: 'k', text: 'Status' }), el('div', { class: 'v' }, [badge(o.status)]),
+      ...(o.brand ? [el('div', { class: 'k', text: 'Brand' }), el('div', { class: 'v', text: o.brand })] : []),
       el('div', { class: 'k', text: 'Customer' }), el('div', { class: 'v', text: (o.user?.username ? '@' + o.user.username : o.user?.firstName || '—') }),
       el('div', { class: 'k', text: 'Telegram ID' }), el('div', { class: 'v mono', text: o.user?.telegramId || '—' }),
       el('div', { class: 'k', text: 'Amount' }), el('div', { class: 'v', text: money(o.amount, o.currency) }),
@@ -1974,6 +1975,229 @@ const Views = (() => {
     modal({ title: `@${b.username}`, subtitle: 'Reseller bot', body, wide: true });
   }
 
+  // ============================ BRANDS ============================
+  // The owner's own extra shops: another bot, same products, stock and payment
+  // accounts, own branding and own prices.
+  let brandPeriod = 'today';
+  async function brands() {
+    loading();
+    let d;
+    try { d = await API.get('/brands'); } catch (e) { return mount(errorBox(e)); }
+    const wrap = el('div');
+
+    const reportBox = el('div');
+    const drawReport = () => {
+      const names = { main: 'PixelSub (main shop)', resellers: 'Reseller bots', api: 'Reseller API' };
+      for (const b of d.brands) names[b.id] = b.shopName || '@' + b.username;
+      const line = (name, s, strong) => el('tr', {}, [
+        el('td', { class: 't-strong', text: name }),
+        el('td', { text: num(s.orders) }),
+        el('td', { text: money(s.sales) }),
+        el('td', { text: money(s.cost) }),
+        el('td', { text: s.resellerShare ? money(s.resellerShare) : '—' }),
+        el('td', { class: s.profit >= 0 ? 'ok' : 'bad', style: strong ? 'font-size:16px' : '', text: money(s.profit) }),
+      ]);
+      const total = d.report.total[brandPeriod];
+      const periods = [['today', 'Today'], ['month', 'This month'], ['all', 'All time']];
+      reportBox.innerHTML = '';
+      reportBox.appendChild(el('div', { class: 'card' }, [
+        el('div', { class: 'card-head' }, [
+          el('div', {}, [el('h3', { text: '📊 Sales & profit by brand' }), el('div', { class: 'sub', text: 'Profit = sales − product cost − resellers\' share' })]),
+          el('div', { class: 'seg' }, periods.map(([k, t]) => el('button', { class: brandPeriod === k ? 'active' : '', text: t, onclick: () => { brandPeriod = k; drawReport(); } }))),
+        ]),
+        el('div', { class: 'table-wrap' }, [el('table', { class: 'table' }, [
+          el('thead', {}, [el('tr', {}, ['Brand', 'Orders', 'Sales', 'Cost', 'Resellers\' share', 'Your profit'].map((t) => el('th', { text: t })))]),
+          el('tbody', {}, [...d.report.rows.map((r) => line(names[r.key] || r.key, r[brandPeriod])), line('Total', total, true)]),
+        ])]),
+        total.missingCost ? el('div', { class: 'hint', style: 'margin-top:10px', text: `⚠️ ${num(total.missingCost)} sold item(s) have no cost saved, so profit looks higher than it is. Set the cost on the Products page.` }) : null,
+      ]));
+    };
+    drawReport();
+    wrap.appendChild(reportBox);
+
+    const card = el('div', { class: 'card', style: 'margin-top:18px' }, [el('div', { class: 'card-head' }, [
+      el('div', {}, [el('h3', { text: '🏪 Your brands' }), el('div', { class: 'sub', text: 'Each brand is its own Telegram bot. Products, stock and payments are shared with this shop.' })]),
+      el('button', { class: 'btn btn-primary', text: '+ Add brand', onclick: addBrandModal }),
+    ])]);
+    if (!d.brands.length) card.appendChild(emptyState('🏪', 'No brands yet. Create a bot with @BotFather, then add its token here.'));
+    else {
+      card.appendChild(el('div', { class: 'table-wrap' }, [el('table', {}, [
+        el('thead', {}, [el('tr', {}, ['Brand', 'Status', 'Customers', 'Price difference', ''].map((t) => el('th', { text: t })))]),
+        el('tbody', {}, d.brands.map((b) => {
+          const state = !b.isActive ? ['EXPIRED', 'off'] : b.running ? ['DELIVERED', 'running'] : ['FAILED', b.status === 'error' ? 'error' : 'stopped'];
+          return el('tr', { style: 'cursor:pointer', onclick: () => brandDetail(b.id) }, [
+            el('td', {}, [el('div', { class: 't-strong', text: b.shopName || '—' }), el('div', { class: 't-muted', text: '@' + b.username })]),
+            el('td', {}, [el('span', { class: `badge ${state[0]}`, text: state[1] }), b.lastError && b.status === 'error' ? el('div', { class: 't-muted', style: 'font-size:11px;max-width:260px', text: truncate(b.lastError, 120) }) : null]),
+            el('td', { text: num(b.customers) }),
+            el('td', { text: `${b.markupPct > 0 ? '+' : ''}${b.markupPct}%` }),
+            el('td', {}, [el('span', { class: 'hint', text: 'Prices & settings ›' })]),
+          ]);
+        })),
+      ])]));
+    }
+    wrap.appendChild(card);
+    mount(wrap);
+  }
+
+  function addBrandModal() {
+    const body = el('div', { class: 'form-grid' }, [
+      field('Bot API token (from @BotFather)', '<input id="br-token" type="password" placeholder="123456789:AAH…" autocomplete="off" />', true),
+      field('Brand name', '<input id="br-name" placeholder="e.g. My Second Shop" />'),
+      field('Support username', '<input id="br-support" placeholder="@yoursupport" />'),
+      field('Channel link', '<input id="br-channel" placeholder="https://t.me/yourchannel" />', true),
+      el('div', { class: 'hint full', text: 'The bot starts right away with all your products at this shop\'s prices. You can change prices, texts and logo after adding it.' }),
+    ]);
+    const save = el('button', { class: 'btn btn-primary', text: 'Add & start bot' });
+    save.onclick = async () => {
+      save.disabled = true; save.textContent = 'Checking token…';
+      try {
+        const r = await API.post('/brands', { token: $('#br-token').value, shopName: $('#br-name').value, supportUsername: $('#br-support').value, channelUrl: $('#br-channel').value });
+        closeModal();
+        toast(r.started ? `@${r.username} is live` : `@${r.username} added but not running: ${r.error || 'check the status'}`, r.started ? 'good' : 'bad');
+        await brands();
+        brandDetail(r.id);
+      } catch (e) { toast(e.message, 'bad'); save.disabled = false; save.textContent = 'Add & start bot'; }
+    };
+    modal({ title: 'Add brand', subtitle: 'Another bot of yours, selling this shop\'s products', body, footer: [el('button', { class: 'btn btn-ghost', text: 'Cancel', onclick: closeModal }), save] });
+  }
+
+  async function brandDetail(id, tab = 'prices') {
+    modal({ title: 'Brand', body: el('div', {}, [spinner()]), wide: true });
+    let d;
+    try { d = await API.get(`/brands/${id}`); } catch (e) { closeModal(); return toast(e.message, 'bad'); }
+    const b = d.brand;
+    const tabs = [['prices', '💲 Prices'], ['branding', '🎨 Name, links & texts'], ['bot', '🤖 Bot']];
+    const body = el('div', {}, [
+      el('div', { class: 'seg', style: 'margin-bottom:16px' }, tabs.map(([k, t]) => el('button', { class: tab === k ? 'active' : '', text: t, onclick: () => brandDetail(id, k) }))),
+      tab === 'prices' ? brandPrices(d) : tab === 'branding' ? brandBranding(b) : brandBot(b),
+    ]);
+    modal({ title: b.shopName || '@' + b.username, subtitle: '@' + b.username, body, wide: true });
+  }
+
+  function brandPrices({ brand, products }) {
+    const markup = el('input', { type: 'number', step: '0.1', min: '-90', max: '300', value: String(brand.markupPct) });
+    const cents = (n) => Math.round(n * 100 + 1e-9) / 100;
+    const rows = products.map((p) => {
+      const price = el('input', { type: 'number', step: '0.01', min: '0.01', placeholder: 'auto', style: 'width:110px', value: p.fixedPrice ?? '' });
+      const show = el('input', { type: 'checkbox', style: 'width:auto' });
+      show.checked = !p.hidden;
+      const final = el('td', { class: 't-strong' });
+      const profit = el('td');
+      // Same rule as the server: fixed price or shop price ± %, never below cost.
+      const update = () => {
+        const wanted = Number(price.value) > 0 ? cents(Number(price.value)) : cents(p.shopPrice * (1 + (Number(markup.value) || 0) / 100));
+        const sell = Math.max(0.01, p.cost, wanted);
+        final.textContent = money(sell) + (sell > wanted ? ' (raised to cost)' : '');
+        profit.textContent = p.cost > 0 ? money(sell - p.cost) : 'no cost set';
+        profit.className = p.cost > 0 ? (sell > p.cost ? 'ok' : 'bad') : 't-muted';
+      };
+      price.addEventListener('input', update);
+      markup.addEventListener('input', update);
+      update();
+      return {
+        p, price, show,
+        tr: el('tr', {}, [
+          el('td', {}, [el('div', { class: 't-strong', text: `${p.emoji || ''} ${p.name}` }), el('div', { class: 't-muted', style: 'font-size:11px', text: p.stock === null ? 'unlimited' : `${p.stock} in stock` })]),
+          el('td', { text: p.cost > 0 ? money(p.cost) : '—' }), el('td', { text: money(p.shopPrice) }), el('td', {}, [price]), final, profit, el('td', {}, [show]),
+        ]),
+      };
+    });
+    const save = el('button', { class: 'btn btn-primary', text: 'Save prices' });
+    save.onclick = async () => {
+      save.disabled = true;
+      try {
+        await API.put(`/brands/${brand.id}/pricing`, {
+          markupPct: Number(markup.value),
+          prices: Object.fromEntries(rows.map((r) => [r.p.id, r.price.value])),
+          hiddenProducts: rows.filter((r) => !r.show.checked).map((r) => r.p.id),
+        });
+        toast('Prices saved — live in the bot now'); closeModal(); brands();
+      } catch (e) { toast(e.message, 'bad'); save.disabled = false; }
+    };
+    return el('div', {}, [
+      el('div', { class: 'form-grid' }, [el('label', { class: 'field' }, [el('span', { text: 'Price difference for all products (%)' }), markup])]),
+      el('div', { class: 'hint', style: 'margin:10px 0 14px', text: '0 = same as this shop, 10 = 10% higher, -5 = 5% lower. A price typed for one product wins over the %. A brand never sells below your cost.' }),
+      el('div', { class: 'table-wrap' }, [el('table', { class: 'table' }, [
+        el('thead', {}, [el('tr', {}, ['Product', 'Cost', 'Shop price', 'Own price', 'Customer pays', 'Profit each', 'Show'].map((t) => el('th', { text: t })))]),
+        el('tbody', {}, rows.map((r) => r.tr)),
+      ])]),
+      el('div', { class: 'modal-foot' }, [save]),
+    ]);
+  }
+
+  function brandBranding(b) {
+    const inputs = {};
+    const input = (key, label, { area, full, hint } = {}) => {
+      inputs[key] = area ? el('textarea', { rows: '4' }) : el('input', { type: 'text' });
+      inputs[key].value = b[key] || '';
+      return el('label', { class: 'field' + (area || full ? ' full' : '') }, [el('span', { text: label }), inputs[key], hint ? el('div', { class: 'hint', text: hint }) : null]);
+    };
+    const file = el('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp', style: 'display:none' });
+    file.addEventListener('change', async () => {
+      const f = file.files[0];
+      if (!f) return;
+      if (f.size > 500 * 1024) return toast('Image is too large (max 500 KB)', 'bad');
+      try {
+        const dataUrl = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(f); });
+        await API.post(`/brands/${b.id}/logo`, { dataUrl });
+        toast('Logo updated'); brandDetail(b.id, 'branding');
+      } catch (e) { toast(e.message || 'Could not read that image', 'bad'); }
+    });
+    const save = el('button', { class: 'btn btn-primary', text: 'Save' });
+    save.onclick = async () => {
+      save.disabled = true;
+      try {
+        await API.put(`/brands/${b.id}/branding`, Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, i.value])));
+        toast('Saved — live in the bot now'); closeModal(); brands();
+      } catch (e) { toast(e.message, 'bad'); save.disabled = false; }
+    };
+    return el('div', {}, [
+      el('div', { style: 'display:flex;align-items:center;gap:14px;margin-bottom:16px;flex-wrap:wrap' }, [
+        b.logoUrl ? el('img', { src: b.logoUrl, alt: 'Logo', style: 'width:64px;height:64px;object-fit:cover;border-radius:12px' }) : null,
+        el('button', { class: 'btn btn-sm', text: b.logoUrl ? 'Change logo' : 'Upload logo', onclick: () => file.click() }),
+        b.logoUrl ? el('button', { class: 'btn btn-sm btn-ghost', text: 'Remove', onclick: async () => { try { await API.del(`/brands/${b.id}/logo`); brandDetail(b.id, 'branding'); } catch (e) { toast(e.message, 'bad'); } } }) : null,
+        file, el('span', { class: 'hint', text: 'Shown above the welcome message' }),
+      ]),
+      el('div', { class: 'form-grid' }, [
+        input('shopName', 'Brand name'), input('supportUsername', 'Support username'),
+        input('channelUrl', 'Channel link'), input('websiteUrl', 'Website link'),
+        input('extraContact', 'WhatsApp number or extra contact link', { full: true }),
+        input('welcomeMessage', 'Welcome message', { area: true, hint: '{shop_name} becomes the brand name. **bold** and __italic__ work.' }),
+        input('shopIntro', 'Text above the product list', { area: true }),
+        input('supportText', 'Support text', { area: true }),
+        input('faqText', 'FAQ', { area: true }),
+        input('paidMessage', 'Payment confirmed message', { area: true }),
+        el('div', { class: 'hint full', text: 'A text left empty shows this shop\'s own text, which may mention this shop\'s name.' }),
+      ]),
+      el('div', { class: 'modal-foot' }, [save]),
+    ]);
+  }
+
+  function brandBot(b) {
+    const act = async (fn, done) => { try { const r = await fn(); toast(r.started === false && done !== 'Switched off' ? (r.error || 'The bot did not start') : done, r.started === false && done !== 'Switched off' ? 'bad' : 'good'); closeModal(); brands(); } catch (e) { toast(e.message, 'bad'); } };
+    const token = el('input', { type: 'password', placeholder: '123456789:AAH…', autocomplete: 'off' });
+    return el('div', {}, [
+      el('div', { class: 'kv' }, [
+        el('div', { class: 'k', text: 'Bot' }), el('div', { class: 'v' }, [el('a', { href: `https://t.me/${b.username}`, target: '_blank', text: '@' + b.username })]),
+        el('div', { class: 'k', text: 'Status' }), el('div', { class: 'v', text: !b.isActive ? 'switched off' : b.running ? 'running' : (b.lastError || b.status) }),
+      ]),
+      el('div', { style: 'margin-top:14px;display:flex;gap:10px;flex-wrap:wrap' }, [
+        el('button', { class: `btn btn-sm ${b.isActive ? 'btn-danger' : 'btn-good'}`, text: b.isActive ? '⏸ Switch off' : '▶ Switch on', onclick: async () => {
+          if (b.isActive && !(await confirmDialog({ title: `Switch off @${b.username}?`, message: 'It stops answering customers until you switch it on again.', confirmText: 'Switch off', danger: true }))) return;
+          act(() => API.post(`/brands/${b.id}/active`, { active: !b.isActive }), b.isActive ? 'Switched off' : 'Bot started');
+        } }),
+        b.isActive ? el('button', { class: 'btn btn-sm', text: '↻ Restart', onclick: () => act(() => API.post(`/brands/${b.id}/restart`), 'Restarted') }) : null,
+        el('button', { class: 'btn btn-sm btn-danger', text: '🗑 Delete', onclick: async () => {
+          if (!(await confirmDialog({ title: `Delete @${b.username}?`, message: 'The bot stops and is removed. This cannot be undone.', confirmText: 'Delete', danger: true }))) return;
+          act(() => API.del(`/brands/${b.id}`), 'Deleted');
+        } }),
+      ]),
+      el('div', { class: 'form-grid', style: 'margin-top:20px' }, [
+        el('label', { class: 'field full' }, [el('span', { text: 'New bot token (after revoking the old one in @BotFather)' }), el('div', { class: 'row-flex' }, [token, el('button', { class: 'btn btn-sm', text: 'Save token', onclick: () => act(() => API.post(`/brands/${b.id}/token`, { token: token.value }), 'Token updated') })])]),
+      ]),
+    ]);
+  }
+
   function field(label, innerHTML, full) {
     const wrap = el('label', { class: 'field' + (full ? ' full' : '') });
     wrap.appendChild(el('span', { text: label }));
@@ -1998,5 +2222,5 @@ const Views = (() => {
     ]);
   }
 
-  return { dashboard, products, orders, users, referrals, broadcast, settings, apiKeys, suppliers, channel, rewards, resellerBots };
+  return { dashboard, products, orders, users, referrals, broadcast, settings, apiKeys, suppliers, channel, rewards, resellerBots, brands };
 })();

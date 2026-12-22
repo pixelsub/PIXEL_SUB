@@ -49,8 +49,26 @@ export function resellerCost(product) {
 
 // What the reseller's customer pays per unit. Never below the shop price.
 export function resellerSellPrice(product, tenant) {
+  if (tenant?.isOwnBrand) return brandSellPrice(product, tenant);
   const pct = Math.max(0, num(tenant?.markupPct));
   return round2(num(product.price) * (1 + pct / 100));
+}
+
+// Fixed per-product prices of an own brand: Map(productId -> price).
+export function brandPriceOverrides(tenant) {
+  let raw = {};
+  try { raw = JSON.parse(tenant?.priceOverrides || '{}') || {}; } catch { /* treated as no overrides */ }
+  return new Map(Object.entries(raw).map(([id, p]) => [Number(id), num(p)]).filter(([id, p]) => id > 0 && p > 0));
+}
+
+// Price in one of the owner's own brands: the fixed price if one is set, else
+// the shop price adjusted by markupPct (may be negative). Never below the
+// product's cost, so a supplier price rise can't turn an old fixed price into
+// a loss on every sale.
+export function brandSellPrice(product, tenant) {
+  const fixed = brandPriceOverrides(tenant).get(product.id);
+  const wanted = fixed ?? round2(num(product.price) * (1 + num(tenant.markupPct) / 100));
+  return Math.max(0.01, round2(num(product.cost)), wanted);
 }
 
 export function hiddenProductIds(tenant) {
@@ -75,7 +93,8 @@ export function applyTenantPricing(product, tenant = currentTenant()) {
 export function tenantOrderFields(product, quantity) {
   const tenant = currentTenant();
   if (!tenant) return {};
-  if (!product) return { resellerBotId: tenant.id, resellerProfit: 0 };
+  // Own brand: all profit is the shop's, nothing is owed to a reseller.
+  if (!product || tenant.isOwnBrand) return { resellerBotId: tenant.id, resellerProfit: 0 };
   const p = applyTenantPricing(product, tenant);
   const profit = Math.max(0, round2((num(p.price) - num(p.resellerCostPrice)) * quantity));
   return { resellerBotId: tenant.id, resellerProfit: profit };
