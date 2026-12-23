@@ -6,7 +6,10 @@ import { registerAdminHandlers } from './admin.js';
 import { registerWalletHandlers } from './wallet.js';
 import { registerResellerHandlers } from './reseller.js';
 import { registerStoreHandlers } from './store.js';
+import { keepPolling } from './polling.js';
 import { syncCustomerCommands } from '../services/referrals.js';
+
+let stopPolling = null;
 
 export async function startBot() {
   if (!bot) {
@@ -48,14 +51,11 @@ export async function startBot() {
   }
 
   // Long polling — no public webhook needed for Telegram itself.
-  bot.start({
-    drop_pending_updates: true,
-    onStart: (info) => logger.info({ username: info.username }, '🤖 Telegram bot started (long polling)'),
-  });
+  stopPolling = keepPolling(bot);
 
   return bot;
 }
 
 export async function stopBot() {
-  if (bot) await bot.stop();
+  if (stopPolling) await stopPolling();
 }
