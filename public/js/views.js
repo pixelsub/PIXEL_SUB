@@ -2313,6 +2313,17 @@ const Views = (() => {
           act(() => API.del(`/brands/${b.id}`), 'Deleted');
         } }),
       ]),
+      el('div', { style: 'margin-top:20px' }, [
+        el('label', { class: 'switch' }, [
+          el('input', { type: 'checkbox', checked: b.premiumEmoji ? 'checked' : null, onchange: async (e) => {
+            const on = e.target.checked;
+            try { await API.put(`/brands/${b.id}/branding`, { premiumEmoji: on }); b.premiumEmoji = on; toast(on ? 'Buttons now use premium emoji' : 'Buttons now use normal emoji'); }
+            catch (err) { e.target.checked = !on; toast(err.message, 'bad'); }
+          } }),
+          el('span', { class: 'track' }), el('span', { text: 'Premium emoji on buttons' }),
+        ]),
+        el('div', { class: 'hint', style: 'margin-top:6px', text: 'Turn on only if the Telegram account that owns this bot has Telegram Premium. Otherwise the buttons show no emoji at all. Off = normal emoji.' }),
+      ]),
       el('div', { class: 'form-grid', style: 'margin-top:20px' }, [
         el('label', { class: 'field full' }, [el('span', { text: 'New bot token (after revoking the old one in @BotFather)' }), el('div', { class: 'row-flex' }, [token, el('button', { class: 'btn btn-sm', text: 'Save token', onclick: () => act(() => API.post(`/brands/${b.id}/token`, { token: token.value }), 'Token updated') })])]),
       ]),

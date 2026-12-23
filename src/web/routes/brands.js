@@ -39,6 +39,7 @@ function brandOut(b) {
     channelUrl: b.channelUrl,
     websiteUrl: b.websiteUrl,
     extraContact: b.extraContact,
+    premiumEmoji: b.premiumEmoji,
     welcomeMessage: b.welcomeMessage,
     shopIntro: b.shopIntro,
     supportText: b.supportText,

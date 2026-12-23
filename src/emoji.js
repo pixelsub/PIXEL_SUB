@@ -212,19 +212,6 @@ export function plainKeyboard(markup) {
 
 const hasIcons = (markup) => Boolean(markup?.inline_keyboard?.some((row) => row.some((b) => b?.icon_custom_emoji_id)));
 
-// Did Telegram keep the premium emoji we sent? true / false, or null when this
-// message can't tell. Judged from the message Telegram returns: for a bot that
-// may not use them, custom emoji are dropped without an error. Channels follow
-// different rules, so they say nothing about the bot's private chats.
-function premiumKept(sent, msg) {
-  if (!msg || typeof msg !== 'object' || !msg.chat || msg.chat.type === 'channel') return null;
-  if (/<tg-emoji\b/.test(String(sent.text ?? sent.caption ?? ''))) {
-    return (msg.entities || msg.caption_entities || []).some((e) => e.type === 'custom_emoji');
-  }
-  if (hasIcons(sent.reply_markup) && !hasIcons(msg.reply_markup)) return false;
-  return null;
-}
-
 let onDecorationFailure = () => {};
 export function setDecorationFailureLogger(fn) { onDecorationFailure = fn; }
 
@@ -240,42 +227,22 @@ const sameContent = (a, b) =>
 //
 // Telegram shows a bot's premium emoji only while the bot's OWNER has Telegram
 // Premium. Without it, message text falls back to plain emoji by itself but
-// button icons just vanish, so such a bot gets plain emoji in its button labels.
-// Which kind of bot this is gets learned from Telegram's replies, so buying (or
-// losing) Premium is picked up without a restart. Hence one transformer per bot.
-export function createPremiumEmojiTransformer() {
-  let premium = true; // until Telegram's reply says otherwise
-
+// button icons just vanish. Telegram's replies don't reveal that, so it is a
+// setting: isPremium() says whether this bot may use them (asked per message,
+// so a change needs no restart). If not, buttons carry plain emoji.
+export function createPremiumEmojiTransformer(isPremium = () => true) {
   return async function premiumEmojiTransformer(prev, method, payload, signal) {
-    // Text keeps its premium tags either way: harmless, and it shows us when
-    // the owner gets Premium.
-    const plain = !premium && payload?.reply_markup?.inline_keyboard;
-    const { res, sent } = await sendDecorated(
-      prev, method, plain ? { ...payload, reply_markup: plainKeyboard(payload.reply_markup) } : payload, signal, !plain
-    );
-    const msg = res?.ok ? res.result : null;
-    const kept = payload ? premiumKept(sent, msg) : null;
-    if (kept === null) return res;
-    premium = kept;
-    // The message that taught us went out with its icons missing: fix its buttons.
-    if (!kept && !plain && hasIcons(sent.reply_markup) && msg.message_id) {
-      await prev('editMessageReplyMarkup', {
-        chat_id: msg.chat.id, message_id: msg.message_id, reply_markup: plainKeyboard(payload.reply_markup),
-      }, signal).catch(() => {});
+    const premium = isPremium();
+    if (!premium && hasIcons(payload?.reply_markup)) payload = { ...payload, reply_markup: plainKeyboard(payload.reply_markup) };
+    const decorated = decoratePayload(payload, premium);
+    const res = await prev(method, decorated, signal);
+    if (!payload || sameContent(decorated, payload)) return sendPlainIfRefused(prev, method, decorated, signal, res);
+    if (res && res.ok === false && res.error_code === 400) {
+      onDecorationFailure({ method, description: res.description, text: String(decorated.text ?? decorated.caption ?? '').slice(0, 300) });
+      return sendPlainIfRefused(prev, method, payload, signal, await prev(method, payload, signal));
     }
     return res;
   };
-}
-
-async function sendDecorated(prev, method, payload, signal, icons) {
-  const decorated = decoratePayload(payload, icons);
-  const res = await prev(method, decorated, signal);
-  if (!payload || sameContent(decorated, payload)) return sendPlainIfRefused(prev, method, decorated, signal, res);
-  if (res && res.ok === false && res.error_code === 400) {
-    onDecorationFailure({ method, description: res.description, text: String(decorated.text ?? decorated.caption ?? '').slice(0, 300) });
-    return sendPlainIfRefused(prev, method, payload, signal, await prev(method, payload, signal));
-  }
-  return { res, sent: decorated };
 }
 
 // Still refused as written, and it carries premium emoji of its own (a product's
@@ -284,13 +251,13 @@ async function sendDecorated(prev, method, payload, signal, icons) {
 async function sendPlainIfRefused(prev, method, payload, signal, res) {
   const inText = (t) => typeof t === 'string' && t.includes('<tg-emoji');
   const own = hasIcons(payload?.reply_markup) || inText(payload?.text) || inText(payload?.caption);
-  if (!own || res?.ok !== false || res.error_code !== 400 || /not modified/i.test(res.description || '')) return { res, sent: payload };
+  if (!own || res?.ok !== false || res.error_code !== 400 || /not modified/i.test(res.description || '')) return res;
   const strip = (t) => t.replace(/<\/?tg-emoji\b[^>]*>/g, '');
   const plain = { ...payload, reply_markup: plainKeyboard(payload.reply_markup) };
   if (inText(plain.text)) plain.text = strip(plain.text);
   if (inText(plain.caption)) plain.caption = strip(plain.caption);
   if (!plain.reply_markup) delete plain.reply_markup;
-  return { res: await prev(method, plain, signal), sent: plain };
+  return prev(method, plain, signal);
 }
 
 function decoratePayload(payload, icons = true) {

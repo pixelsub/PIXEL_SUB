@@ -349,6 +349,9 @@ model ResellerBot {
   // Own brand only: the channel its bot posts to (admin → Channel). Not the
   // same as channelUrl, which is just the "Our Channel" button's link.
   postChannelId   String    @default("")
+  // Show premium emoji on buttons. Only works while the Telegram account that
+  // owns the bot has Telegram Premium; otherwise the icons would just vanish.
+  premiumEmoji    Boolean   @default(false)
   priceOverrides  String    @default("")
   // Branding (empty = use the shop's default text)
   shopName        String    @default("")

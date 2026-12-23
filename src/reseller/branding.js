@@ -26,6 +26,7 @@ export function parseBranding(b) {
     if (data.supportUsername && !/^[A-Za-z][A-Za-z0-9_]{3,31}$/.test(data.supportUsername)) throw new BrandingError('Support username should look like @yourname');
   }
   for (const [k, max] of Object.entries(TEXT_MAX)) if (has(k)) data[k] = clean(b[k], max);
+  if (has('premiumEmoji')) data.premiumEmoji = b.premiumEmoji === true;
   if (has('channelUrl')) data.channelUrl = cleanUrl(b.channelUrl, 'Channel link');
   if (has('websiteUrl')) data.websiteUrl = cleanUrl(b.websiteUrl, 'Website link');
   return data;

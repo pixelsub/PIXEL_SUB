@@ -175,6 +175,12 @@
       botName: val('b-botName'), botShortDescription: val('b-botShort'), botDescription: val('b-botDesc'),
     } : {});
     wrap.appendChild(el('div', { class: 'rp-sticky' }, [save]));
+    const premium = el('input', { type: 'checkbox' });
+    premium.checked = Boolean(me.bot.premiumEmoji);
+    premium.onchange = async () => { await saveBranding(premium, { premiumEmoji: premium.checked }); premium.checked = Boolean(me.bot.premiumEmoji); };
+    wrap.appendChild(card('Emoji on buttons', 'Turn on only if your own Telegram account (the owner of this bot) has Telegram Premium. Otherwise the buttons show no emoji at all. Off = normal emoji.', [
+      el('label', { class: 'switch' }, [premium, el('span', { class: 'track' }), el('span', { text: 'Premium emoji on buttons' })]),
+    ]));
     mount(wrap);
   }
 

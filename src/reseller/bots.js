@@ -87,8 +87,8 @@ async function onBotDied(row, e) {
 
 function buildBot(row, token) {
   const b = new Bot(token);
-  b.api.config.use(createPremiumEmojiTransformer());
   const entry = { bot: b, tenant: toTenant(row) };
+  b.api.config.use(createPremiumEmojiTransformer(() => entry.tenant.premiumEmoji));
 
   // Everything below runs "as" this reseller (branding, prices, order tagging).
   b.use((ctx, next) => tenantStore.run({ tenant: entry.tenant }, next));

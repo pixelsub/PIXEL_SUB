@@ -76,6 +76,7 @@ function profile(b) {
     channelUrl: b.channelUrl,
     websiteUrl: b.websiteUrl,
     extraContact: b.extraContact,
+    premiumEmoji: b.premiumEmoji,
     hasLogo: Boolean(b.logoMime),
     logoUrl: b.logoMime ? `/reseller-logo/${b.id}?v=${b.logoVersion}` : null,
     markupPct: num(b.markupPct),
