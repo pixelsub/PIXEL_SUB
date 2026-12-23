@@ -36,12 +36,24 @@ export const UI = {
   method: { BINANCE: '5454205576512818013', BYBIT: '5888695201299437962' },
 };
 
+// Plain emoji for a premium icon id, for bots that can't show premium emoji
+// (see createPremiumEmojiTransformer). Product emoji are added by parseEmoji.
+const PLAIN_FOR_ICON = new Map([
+  [UI.check, '✅'], [UI.dollar, '💵'], [UI.wallet, '👛'], [UI.cross, '❌'], [UI.star, '⭐'],
+  [UI.support, '💬'], [UI.shop, '🛍️'], [UI.bolt, '⚡'], [UI.shield, '🛡️'], [UI.card, '💳'],
+  [UI.phone, '📱'], [UI.lock, '🔐'], [UI.box, '📦'], [UI.usdt, '💵'], [UI.fire, '🔥'],
+  [UI.robot, '🤖'], [UI.warn, '⚠️'], [UI.method.BINANCE, '🟡'], [UI.method.BYBIT, '🟠'],
+]);
+
 export function parseEmoji(value = '') {
   const s = String(value ?? '');
   const i = s.indexOf(SEP);
   if (i === -1) return { char: s, id: '' };
   const id = s.slice(i + 1);
-  return /^\d+$/.test(id) ? { char: s.slice(0, i), id } : { char: s, id: '' };
+  if (!/^\d+$/.test(id)) return { char: s, id: '' };
+  const char = s.slice(0, i);
+  if (char && !PLAIN_FOR_ICON.has(id)) PLAIN_FOR_ICON.set(id, char);
+  return { char, id };
 }
 
 export function encodeEmoji(char, id) {
@@ -172,6 +184,36 @@ export function decorateKeyboard(markup) {
   return changed ? { ...markup, inline_keyboard } : markup;
 }
 
+// The opposite of decorateKeyboard: premium icons become plain emoji in the label.
+export function plainKeyboard(markup) {
+  const rows = markup?.inline_keyboard;
+  if (!Array.isArray(rows)) return markup;
+  return {
+    ...markup,
+    inline_keyboard: rows.map((row) => (Array.isArray(row) ? row.map((b) => {
+      if (!b?.icon_custom_emoji_id) return b;
+      const { icon_custom_emoji_id: id, ...rest } = b;
+      const char = PLAIN_FOR_ICON.get(id);
+      return char ? { ...rest, text: `${char} ${rest.text}` } : rest;
+    }) : row)),
+  };
+}
+
+const hasIcons = (markup) => Boolean(markup?.inline_keyboard?.some((row) => row.some((b) => b?.icon_custom_emoji_id)));
+
+// Did Telegram keep the premium emoji we sent? true / false, or null when this
+// message can't tell. Judged from the message Telegram returns: for a bot that
+// may not use them, custom emoji are dropped without an error. Channels follow
+// different rules, so they say nothing about the bot's private chats.
+function premiumKept(sent, msg) {
+  if (!msg || typeof msg !== 'object' || !msg.chat || msg.chat.type === 'channel') return null;
+  if (/<tg-emoji\b/.test(String(sent.text ?? sent.caption ?? ''))) {
+    return (msg.entities || msg.caption_entities || []).some((e) => e.type === 'custom_emoji');
+  }
+  if (hasIcons(sent.reply_markup) && !hasIcons(msg.reply_markup)) return false;
+  return null;
+}
+
 let onDecorationFailure = () => {};
 export function setDecorationFailureLogger(fn) { onDecorationFailure = fn; }
 
@@ -184,18 +226,48 @@ const sameContent = (a, b) =>
 // custom_emoji_id), the original is sent instead: a single bad emoji id must
 // never stop a message (such as a newly generated API key) from arriving.
 // A message that was broken anyway just fails a second time, as before.
-export async function premiumEmojiTransformer(prev, method, payload, signal) {
-  const decorated = decoratePayload(payload);
-  if (!payload || sameContent(decorated, payload)) return prev(method, decorated, signal);
-  const res = await prev(method, decorated, signal);
-  if (res && res.ok === false && res.error_code === 400) {
-    onDecorationFailure({ method, description: res.description, text: String(decorated.text ?? decorated.caption ?? '').slice(0, 300) });
-    return prev(method, payload, signal);
-  }
-  return res;
+//
+// Telegram shows a bot's premium emoji only while the bot's OWNER has Telegram
+// Premium. Without it, message text falls back to plain emoji by itself but
+// button icons just vanish, so such a bot gets plain emoji in its button labels.
+// Which kind of bot this is gets learned from Telegram's replies, so buying (or
+// losing) Premium is picked up without a restart. Hence one transformer per bot.
+export function createPremiumEmojiTransformer() {
+  let premium = true; // until Telegram's reply says otherwise
+
+  return async function premiumEmojiTransformer(prev, method, payload, signal) {
+    // Text keeps its premium tags either way: harmless, and it shows us when
+    // the owner gets Premium.
+    const plain = !premium && payload?.reply_markup?.inline_keyboard;
+    const { res, sent } = await sendDecorated(
+      prev, method, plain ? { ...payload, reply_markup: plainKeyboard(payload.reply_markup) } : payload, signal, !plain
+    );
+    const msg = res?.ok ? res.result : null;
+    const kept = payload ? premiumKept(sent, msg) : null;
+    if (kept === null) return res;
+    premium = kept;
+    // The message that taught us went out with its icons missing: fix its buttons.
+    if (!kept && !plain && hasIcons(sent.reply_markup) && msg.message_id) {
+      await prev('editMessageReplyMarkup', {
+        chat_id: msg.chat.id, message_id: msg.message_id, reply_markup: plainKeyboard(payload.reply_markup),
+      }, signal).catch(() => {});
+    }
+    return res;
+  };
 }
 
-function decoratePayload(payload) {
+async function sendDecorated(prev, method, payload, signal, icons) {
+  const decorated = decoratePayload(payload, icons);
+  const res = await prev(method, decorated, signal);
+  if (!payload || sameContent(decorated, payload)) return { res, sent: decorated };
+  if (res && res.ok === false && res.error_code === 400) {
+    onDecorationFailure({ method, description: res.description, text: String(decorated.text ?? decorated.caption ?? '').slice(0, 300) });
+    return { res: await prev(method, payload, signal), sent: payload };
+  }
+  return { res, sent: decorated };
+}
+
+function decoratePayload(payload, icons = true) {
   if (payload && payload.parse_mode === 'HTML' && !payload.entities && !payload.caption_entities) {
     if (typeof payload.text === 'string') payload = { ...payload, text: decorateHtml(payload.text) };
     if (typeof payload.caption === 'string') payload = { ...payload, caption: decorateHtml(payload.caption) };
@@ -207,7 +279,7 @@ function decoratePayload(payload) {
   // "-100…" (supergroups share the prefix and just keep their plain emoji).
   const chat = String(payload?.chat_id ?? '');
   const maybeChannel = chat.startsWith('@') || chat.startsWith('-100');
-  if (payload && payload.reply_markup?.inline_keyboard && (!maybeChannel || process.env.BOT_FRAGMENT_USERNAME === 'true')) {
+  if (icons && payload && payload.reply_markup?.inline_keyboard && (!maybeChannel || process.env.BOT_FRAGMENT_USERNAME === 'true')) {
     payload = { ...payload, reply_markup: decorateKeyboard(payload.reply_markup) };
   }
   return payload;

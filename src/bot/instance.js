@@ -1,7 +1,7 @@
 import { Bot } from 'grammy';
 import config from '../config.js';
 import logger from '../logger.js';
-import { premiumEmojiTransformer, setDecorationFailureLogger } from '../emoji.js';
+import { createPremiumEmojiTransformer, setDecorationFailureLogger } from '../emoji.js';
 
 // Tells us which premium emoji id Telegram refused, so it can be fixed in TEXT_MAP.
 setDecorationFailureLogger((info) => logger.warn(info, 'premium emoji rejected by Telegram — resent with plain emoji'));
@@ -10,7 +10,7 @@ setDecorationFailureLogger((info) => logger.warn(info, 'premium emoji rejected b
 // still boot (and be used to configure things) even without a bot token.
 export const bot = config.telegram.token ? new Bot(config.telegram.token) : null;
 
-if (bot) bot.api.config.use(premiumEmojiTransformer);
+if (bot) bot.api.config.use(createPremiumEmojiTransformer());
 
 if (!bot) {
   logger.warn('BOT_TOKEN is not set — Telegram bot is disabled until you configure it.');

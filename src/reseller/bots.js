@@ -10,7 +10,7 @@ import prisma from '../db.js';
 import config from '../config.js';
 import logger from '../logger.js';
 import { bot as mainBot } from '../bot/instance.js';
-import { premiumEmojiTransformer } from '../emoji.js';
+import { createPremiumEmojiTransformer } from '../emoji.js';
 import { encryptSecret, decryptSecret } from '../services/secrets.js';
 import { userMiddleware } from '../bot/middleware.js';
 import { registerWalletHandlers } from '../bot/wallet.js';
@@ -87,7 +87,7 @@ async function onBotDied(row, e) {
 
 function buildBot(row, token) {
   const b = new Bot(token);
-  b.api.config.use(premiumEmojiTransformer);
+  b.api.config.use(createPremiumEmojiTransformer());
   const entry = { bot: b, tenant: toTenant(row) };
 
   // Everything below runs "as" this reseller (branding, prices, order tagging).
