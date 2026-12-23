@@ -94,7 +94,7 @@ export function emojiFromMessage(message) {
 // (stored as "<fallback>|<id>", like any admin-chosen premium emoji).
 const BRAND_EMOJI = [
   { re: /youtube/i, char: '▶️', id: '5334681713316479679' },
-  { re: /chat\s?gpt|\bgpt\b|openai/i, char: '🤖', id: '5310259124817134249' },
+  { re: /chat\s?gpt|\bgpt\b|openai|\bcodex\b/i, char: '🤖', id: '5310259124817134249' },
   { re: /capcut/i, char: '🎬', id: '5364339557712020484' },
   { re: /linkedin/i, char: '💼', id: '5346024520081751155' },
   { re: /nord\s?vpn|\bnord\b/i, char: '🛡', id: '5346134750417403743' },
@@ -103,7 +103,18 @@ const BRAND_EMOJI = [
   { re: /grok/i, char: '🤖', id: '5319288443153445517' },
   { re: /\bmuse\b/i, char: '✨', id: '5891219692881714411' },
   { re: /canva/i, char: '🎨', id: '5879982576671657703' },
+  { re: /eleven\s?labs/i, char: '🎙', id: '5944978256632487370' },
+  { re: /\bproton/i, char: '🛡', id: '5415656965130978758' },
+  { re: /perplexity/i, char: '🔎', id: '5945200220542344867' },
+  { re: /\bcursor\b/i, char: '💻', id: '5255763918340525490' },
+  { re: /spotify/i, char: '🎵', id: '5415800674736703625' },
+  { re: /netflix/i, char: '🍿', id: '5416013194013476378' },
+  { re: /photoshop/i, char: '🎨', id: '5206286797033719693' },
+  { re: /figma/i, char: '🎨', id: '5206378662089214861' },
+  { re: /\btelegram\b/i, char: '✈️', id: '5206208353751024833' },
+  { re: /\bvpn\b/i, char: '🔒', id: '5278771701662911430' }, // any other VPN
 ];
+for (const b of BRAND_EMOJI) PLAIN_FOR_ICON.set(b.id, b.char);
 
 // Encoded premium emoji for a product name, or null when no brand matches.
 export function brandEmoji(name = '') {
@@ -259,12 +270,27 @@ export function createPremiumEmojiTransformer() {
 async function sendDecorated(prev, method, payload, signal, icons) {
   const decorated = decoratePayload(payload, icons);
   const res = await prev(method, decorated, signal);
-  if (!payload || sameContent(decorated, payload)) return { res, sent: decorated };
+  if (!payload || sameContent(decorated, payload)) return sendPlainIfRefused(prev, method, decorated, signal, res);
   if (res && res.ok === false && res.error_code === 400) {
     onDecorationFailure({ method, description: res.description, text: String(decorated.text ?? decorated.caption ?? '').slice(0, 300) });
-    return { res: await prev(method, payload, signal), sent: payload };
+    return sendPlainIfRefused(prev, method, payload, signal, await prev(method, payload, signal));
   }
   return { res, sent: decorated };
+}
+
+// Still refused as written, and it carries premium emoji of its own (a product's
+// icon)? One dead emoji id would otherwise block the whole shop list, so try
+// once more with none at all.
+async function sendPlainIfRefused(prev, method, payload, signal, res) {
+  const inText = (t) => typeof t === 'string' && t.includes('<tg-emoji');
+  const own = hasIcons(payload?.reply_markup) || inText(payload?.text) || inText(payload?.caption);
+  if (!own || res?.ok !== false || res.error_code !== 400 || /not modified/i.test(res.description || '')) return { res, sent: payload };
+  const strip = (t) => t.replace(/<\/?tg-emoji\b[^>]*>/g, '');
+  const plain = { ...payload, reply_markup: plainKeyboard(payload.reply_markup) };
+  if (inText(plain.text)) plain.text = strip(plain.text);
+  if (inText(plain.caption)) plain.caption = strip(plain.caption);
+  if (!plain.reply_markup) delete plain.reply_markup;
+  return { res: await prev(method, plain, signal), sent: plain };
 }
 
 function decoratePayload(payload, icons = true) {

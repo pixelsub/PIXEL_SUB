@@ -19,6 +19,8 @@ import { num } from '../../utils.js';
 import { stockOf } from '../../services/stock.js';
 import { pricing } from '../../suppliers/index.js';
 import { queueNewProductCheck } from '../../services/channel.js';
+import { applyEmojiMatches, emojiForNew, emojiMatchMessages, listEmojiMatches, matchOut } from '../../services/brand_emoji.js';
+import { notifyAdmins } from '../../bot/delivery.js';
 
 const router = express.Router();
 router.use(requireAuth);
@@ -60,6 +62,27 @@ router.get('/', async (req, res) => {
     },
   });
   res.json({ products: products.map(serializeProduct) });
+});
+
+// -------- Premium emoji matched to product names --------
+const emojiFail = (res, e) => res.status(502).json({ error: `Could not check the emoji with Telegram: ${e.description || e.message}` });
+
+router.get('/meta/emoji-match', async (req, res) => {
+  try { res.json({ items: (await listEmojiMatches()).map(matchOut) }); } catch (e) { emojiFail(res, e); }
+});
+
+router.post('/meta/emoji-match', async (req, res) => {
+  const keys = Array.isArray(req.body?.keys) ? req.body.keys.map(String) : [];
+  if (!keys.length) return res.status(400).json({ error: 'Tick at least one product' });
+  try { res.json({ ok: true, updated: await applyEmojiMatches(keys) }); } catch (e) { emojiFail(res, e); }
+});
+
+// Premium emoji can't be drawn in a browser, so the admin looks at them in Telegram.
+router.post('/meta/emoji-match/preview', async (req, res) => {
+  try {
+    for (const text of await emojiMatchMessages()) await notifyAdmins(text);
+    res.json({ ok: true });
+  } catch (e) { emojiFail(res, e); }
 });
 
 // -------- Categories --------
@@ -193,7 +216,7 @@ router.post('/', async (req, res) => {
   const product = await prisma.product.create({
     data: {
       name: String(b.name).slice(0, 200),
-      emoji: emojiFromBody(b, '🛍️'),
+      emoji: await emojiForNew(b.name, emojiFromBody(b, '🛍️')),
       description: b.description || '',
       price: Number(b.price),
       cost: Number(b.cost) || 0,

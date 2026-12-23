@@ -254,6 +254,7 @@ const Views = (() => {
     const head = el('div', { class: 'toolbar' }, [
       el('div', { class: 'grow' }, [title]),
       search,
+      el('button', { class: 'btn', html: '✨ Match emoji', onclick: () => emojiMatchModal() }),
       el('button', { class: 'btn', html: '📁 Groups', onclick: () => groupsModal() }),
       el('button', { class: 'btn btn-primary', html: '＋ New Product', onclick: () => productModal(null) }),
     ]);
@@ -297,6 +298,46 @@ const Views = (() => {
         el('button', { class: 'btn btn-sm btn-danger', html: '🗑', onclick: () => deleteProduct(p) }),
       ]),
     ]);
+  }
+
+  // Give products and groups the premium emoji of the brand in their name.
+  async function emojiMatchModal() {
+    let items;
+    try { items = (await API.get('/products/meta/emoji-match')).items; } catch (e) { return toast(e.message, 'bad'); }
+    const NOTE = { ok: '✅ already matched', other_premium: 'has another premium emoji', plain: 'normal emoji now', no_match: 'no match, set it in Edit' };
+    const can = items.filter((i) => i.state === 'other_premium' || i.state === 'plain');
+    const rest = items.filter((i) => !can.includes(i));
+    // Replacing an emoji somebody picked by hand is the admin's call: not pre-ticked.
+    const ticks = new Set(can.filter((i) => i.state === 'plain').map((i) => i.key));
+    const row = (i) => el('label', { class: 'row-flex', style: `padding:8px 0;border-bottom:1px solid var(--stroke);${can.includes(i) ? 'cursor:pointer' : 'opacity:.6'}` }, [
+      can.includes(i)
+        ? el('input', { type: 'checkbox', class: 'em-tick', style: 'width:18px;height:18px;flex:none', checked: ticks.has(i.key) ? 'checked' : null, onchange: (e) => { if (e.target.checked) ticks.add(i.key); else ticks.delete(i.key); } })
+        : el('span', { style: 'width:18px;flex:none' }),
+      el('div', { style: 'flex:1;min-width:0' }, [
+        el('div', { class: 't-strong', text: `${i.isGroup ? '📁 ' : ''}${i.name}` }),
+        el('div', { class: 't-muted', style: 'font-size:12px', text: NOTE[i.state] }),
+      ]),
+      el('span', { style: 'white-space:nowrap', text: can.includes(i) ? `${i.current} → ${i.next}` : i.current }),
+    ]);
+    const box = el('div', { style: 'max-height:55vh;overflow:auto' }, [...can, ...rest].map(row));
+    const all = el('button', { class: 'btn btn-sm', text: 'Tick all' });
+    all.onclick = () => { can.forEach((i) => ticks.add(i.key)); box.querySelectorAll('.em-tick').forEach((c) => { c.checked = true; }); };
+    const busy = async (btn, fn) => { btn.disabled = true; try { await fn(); } catch (e) { toast(e.message, 'bad'); } btn.disabled = false; };
+    const show = el('button', { class: 'btn', text: '👁 Show me in Telegram' });
+    show.onclick = () => busy(show, async () => { await API.post('/products/meta/emoji-match/preview'); toast('Sent to the admins in Telegram'); });
+    const save = el('button', { class: 'btn btn-primary', text: 'Change ticked' });
+    save.onclick = () => busy(save, async () => {
+      if (!ticks.size) return toast('Tick at least one product', 'bad');
+      const r = await API.post('/products/meta/emoji-match', { keys: [...ticks] });
+      closeModal(); toast(`${r.updated} emoji updated`); products();
+    });
+    modal({
+      title: '✨ Match premium emoji to names',
+      subtitle: 'A browser can only show the normal version of each emoji. Use “Show me in Telegram” to see the premium ones before you change anything.',
+      body: el('div', {}, [can.length ? el('div', { style: 'margin-bottom:8px' }, [all]) : null, box]),
+      footer: [el('button', { class: 'btn btn-ghost', text: 'Close', onclick: closeModal }), show, can.length ? save : null].filter(Boolean),
+      wide: true,
+    });
   }
 
   // Groups (folders) like "ChatGPT" that hold several products in the bot.
