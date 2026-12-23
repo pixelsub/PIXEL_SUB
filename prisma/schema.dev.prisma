@@ -236,6 +236,7 @@ model ChannelPost {
   dedupeKey  String?   @unique
   productId  Int?
   chatId     String
+  brandBotId Int?      // own brand (ResellerBot.id) whose channel this went to; null = main shop
   messageIds String    @default("")
   status     String    @default("pending")
   error      String?
@@ -345,6 +346,9 @@ model ResellerBot {
   // monthly fee, no profit wallet, no /panel. markupPct may be negative there,
   // and priceOverrides (JSON {"productId": price}) sets fixed prices.
   isOwnBrand      Boolean   @default(false)
+  // Own brand only: the channel its bot posts to (admin → Channel). Not the
+  // same as channelUrl, which is just the "Our Channel" button's link.
+  postChannelId   String    @default("")
   priceOverrides  String    @default("")
   // Branding (empty = use the shop's default text)
   shopName        String    @default("")

@@ -17,8 +17,10 @@ import logger from '../logger.js';
 import { bot } from '../bot/instance.js';
 import { emojiHtml, productButton, UI } from '../emoji.js';
 import { escapeHtml, money, num, sleep } from '../utils.js';
-import { getAllSettings, getSetting, setSetting } from './settings.js';
+import { DEFAULT_SETTINGS, getAllSettings, getSetting, setSetting } from './settings.js';
 import { STOCK_COUNT, stockOf } from './stock.js';
+import { applyTenantPricing, currentTenant, hiddenProductIds, runAsTenant } from '../reseller/context.js';
+import { running } from '../reseller/registry.js';
 
 export const TIMEZONE = 'Asia/Dhaka';
 const DAILY_CATCHUP_MS = 4 * 60 * 60 * 1000; // still post up to 4h after the set time
@@ -28,6 +30,29 @@ const NEW_PRODUCT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000; // never announce older p
 const COMBINE_NEW_ABOVE = 3; // more new products at once → one combined post
 const STUCK_PENDING_MS = 10 * 60 * 1000;
 const MAX_TEXT = 3900; // Telegram limit is 4096; leave room for entities
+
+// ---------------------------------------------------------------- brands
+//
+// Manual posts can also go to the channels of the owner's own brands. Inside
+// asBrand() everything below (bot, channel, prices, hidden products, shop name,
+// buttons) is that brand's; outside it, the main shop's. The scheduler never
+// runs inside asBrand(), so automatic posts stay main-shop only.
+
+export function asBrand(brand, fn) {
+  if (!brand) return fn();
+  const entry = running.get(brand.id);
+  if (!entry) throw new ChannelError(`@${brand.username} is not running. Start it in Admin → Brands first.`, 'no_bot');
+  return runAsTenant(entry.tenant, fn);
+}
+
+// The bot that posts for the current shop. Never falls back to the main bot
+// for a brand: that would post under the wrong name.
+function activeBot() {
+  const tenant = currentTenant();
+  const b = tenant ? running.get(tenant.id)?.bot : bot;
+  if (!b) throw new ChannelError(tenant ? `@${tenant.username} is not running.` : 'BOT_TOKEN is not set.', 'no_bot');
+  return b;
+}
 
 // ---------------------------------------------------------------- helpers
 
@@ -75,7 +100,7 @@ export async function getBotUsername() {
 }
 
 async function shopUrl(payload) {
-  const u = await getBotUsername();
+  const u = currentTenant()?.username || (await getBotUsername());
   return u ? `https://t.me/${u}${payload ? `?start=${payload}` : ''}` : null;
 }
 
@@ -86,11 +111,15 @@ async function shopKeyboard(payload, label = '🛒 Shop Now') {
 
 // Products the shop is actually selling (same rules as the bot's Shop).
 async function listedProducts(where = {}) {
-  return prisma.product.findMany({
+  const products = await prisma.product.findMany({
     where: { isActive: true, OR: [{ supplierId: null }, { supplierSelected: true }], ...where },
     orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
     include: { category: true, ...STOCK_COUNT },
   });
+  const tenant = currentTenant();
+  if (!tenant) return products;
+  const hidden = hiddenProductIds(tenant);
+  return products.filter((p) => !hidden.has(p.id)).map((p) => applyTenantPricing(p, tenant));
 }
 
 const inStock = (p) => !p.usesStock || stockOf(p) > 0;
@@ -141,7 +170,12 @@ async function headerLine(template) {
 }
 
 export async function buildDailyStock() {
-  const s = await getAllSettings();
+  const saved = await getAllSettings();
+  // The saved header/footer are written for the main shop and may name it or
+  // link to it, so a brand's post uses the neutral defaults.
+  const s = currentTenant()
+    ? { ...saved, channel_daily_header: DEFAULT_DAILY_HEADER, channel_footer: DEFAULT_SETTINGS.channel_footer }
+    : saved;
   const showSoldOut = s.channel_daily_show_soldout === 'true';
   const all = await listedProducts();
   const available = all.filter(inStock);
@@ -168,9 +202,10 @@ function productBlock(p, title) {
 // ---------------------------------------------------------------- sending
 
 async function channelId() {
-  const id = await getSetting('channel_id');
+  const tenant = currentTenant();
+  const id = tenant ? tenant.postChannelId : await getSetting('channel_id');
   if (!id) throw new ChannelError('No channel configured. Set the channel in Admin → Channel.', 'no_channel');
-  if (!bot) throw new ChannelError('BOT_TOKEN is not set.', 'no_bot');
+  activeBot();
   return id;
 }
 
@@ -178,7 +213,7 @@ async function sendOne(chatId, text, keyboard) {
   const opts = { parse_mode: 'HTML', link_preview_options: { is_disabled: true }, ...(keyboard ? { reply_markup: keyboard } : {}) };
   for (let attempt = 0; ; attempt++) {
     try {
-      return await bot.api.sendMessage(chatId, text, opts);
+      return await activeBot().api.sendMessage(chatId, text, opts);
     } catch (e) {
       const retryAfter = e instanceof GrammyError ? e.parameters?.retry_after : null;
       if (retryAfter && attempt < 2) { await sleep((retryAfter + 1) * 1000); continue; }
@@ -191,16 +226,17 @@ async function sendOne(chatId, text, keyboard) {
 // { skipped: true } when the key was already claimed.
 async function publish({ kind, dedupeKey = null, productIds = [], text, keyboard, createdBy = 'auto' }) {
   const chatId = await channelId();
+  const brandBotId = currentTenant()?.id ?? null;
   const pid = productIds.length === 1 ? productIds[0] : null;
   let rows;
   try {
     rows = dedupeKey
       ? await prisma.$transaction(
           (Array.isArray(dedupeKey) ? dedupeKey : [dedupeKey]).map((k, i) =>
-            prisma.channelPost.create({ data: { kind, dedupeKey: k, productId: Array.isArray(dedupeKey) ? productIds[i] ?? null : pid, chatId, preview: text.slice(0, 300), createdBy } })
+            prisma.channelPost.create({ data: { kind, dedupeKey: k, productId: Array.isArray(dedupeKey) ? productIds[i] ?? null : pid, chatId, brandBotId, preview: text.slice(0, 300), createdBy } })
           )
         )
-      : [await prisma.channelPost.create({ data: { kind, productId: pid, chatId, preview: text.slice(0, 300), createdBy } })];
+      : [await prisma.channelPost.create({ data: { kind, productId: pid, chatId, brandBotId, preview: text.slice(0, 300), createdBy } })];
   } catch (e) {
     if (e.code === 'P2002') return { skipped: true };
     throw e;
@@ -256,7 +292,9 @@ export async function postWeeklyWinners(text, dedupeKey) {
 async function loadProduct(productId) {
   const p = await prisma.product.findUnique({ where: { id: Number(productId) }, include: STOCK_COUNT });
   if (!p) throw new ChannelError('Product not found', 'not_found');
-  return p;
+  const tenant = currentTenant();
+  if (tenant && hiddenProductIds(tenant).has(p.id)) throw new ChannelError('This product is hidden in this brand.', 'bad_request');
+  return applyTenantPricing(p, tenant);
 }
 
 export async function postProduct(productId, { createdBy = 'admin', kind = 'product', dedupeKey = null } = {}) {
@@ -268,7 +306,10 @@ export async function postProduct(productId, { createdBy = 'admin', kind = 'prod
 export async function postPriceUpdate(productId, { oldPrice = null, createdBy = 'admin' } = {}) {
   const p = await loadProduct(productId);
   const now = num(p.price);
-  const old = oldPrice != null && oldPrice !== '' && Number.isFinite(Number(oldPrice)) ? Number(oldPrice) : null;
+  // The typed old price is the main shop's; it means nothing next to a brand's
+  // own, different price.
+  const comparable = p.shopPrice === undefined || num(p.shopPrice) === now;
+  const old = comparable && oldPrice != null && oldPrice !== '' && Number.isFinite(Number(oldPrice)) ? Number(oldPrice) : null;
   const tag = old != null && old > now ? '🔥 <b>PRICE DROP</b>' : '💲 <b>PRICE UPDATE</b>';
   const priceLine = old != null && old !== now ? `<s>${money(old)}</s> ➡ <b>${money(now)}</b>` : `<b>${money(now)}</b>`;
   const qty = !p.usesStock ? '♾️ Always available' : stockOf(p) > 0 ? `📊 ${stockOf(p)} in stock` : '❌ Sold out';
@@ -325,7 +366,11 @@ export async function postCustom({ text, shopButton = false, websiteButton = fal
     const url = await shopUrl('shop');
     if (url) { kb.url('🤖 Order Now', url); hasButton = true; }
   }
-  if (websiteButton) {
+  const tenant = currentTenant();
+  if (websiteButton && tenant) {
+    // A brand links to its own website, or shows no Website button at all.
+    if (/^https?:\/\//i.test(tenant.websiteUrl || '')) { kb.url('🌐 Website', tenant.websiteUrl); hasButton = true; }
+  } else if (websiteButton) {
     const site = String(websiteUrl || (await getSetting('channel_website_url')) || DEFAULT_WEBSITE_URL).trim();
     if (!/^https?:\/\//i.test(site)) throw new ChannelError('Website link must start with https://', 'bad_request');
     kb.url('🌐 Website', site);
@@ -336,18 +381,20 @@ export async function postCustom({ text, shopButton = false, websiteButton = fal
 
 export async function postTestMessage(createdBy = 'admin') {
   const shop = await getSetting('shop_name');
-  return publish({ kind: 'test', text: `✅ <b>${escapeHtml(shop)}</b> is connected to this channel.\nAutomatic stock updates will appear here.`, createdBy });
+  return publish({ kind: 'test', text: `✅ <b>${escapeHtml(shop)}</b> is connected to this channel.\n${currentTenant() ? 'Stock updates and announcements' : 'Automatic stock updates'} will appear here.`, createdBy });
 }
 
 // Delete a post's messages from the channel.
 export async function deletePost(postId) {
   const post = await prisma.channelPost.findUnique({ where: { id: Number(postId) } });
   if (!post) throw new ChannelError('Post not found', 'not_found');
-  if (!bot) throw new ChannelError('BOT_TOKEN is not set.', 'no_bot');
   if (post.chatId.startsWith('inline:')) throw new ChannelError('Posts made with inline mode can only be deleted in Telegram.', 'bad_request');
+  // Only the bot that posted it may delete it.
+  const api = (post.brandBotId ? running.get(post.brandBotId)?.bot : bot)?.api;
+  if (!api) throw new ChannelError(post.brandBotId ? "This brand's bot is not running. Start it in Admin → Brands first." : 'BOT_TOKEN is not set.', 'no_bot');
   const ids = post.messageIds.split(',').filter(Boolean).map(Number);
   for (const mid of ids) {
-    try { await bot.api.deleteMessage(post.chatId, mid); }
+    try { await api.deleteMessage(post.chatId, mid); }
     catch (e) { if (!/message to delete not found/i.test(e.description || e.message)) throw new ChannelError(e.description || e.message, 'telegram_error'); }
   }
   await prisma.channelPost.updateMany({ where: { messageIds: post.messageIds, chatId: post.chatId, status: 'sent' }, data: { status: 'deleted' } });
@@ -356,15 +403,15 @@ export async function deletePost(postId) {
 
 // Can the bot post in this channel? Returns details for the admin panel.
 export async function testConnection(rawId) {
-  if (!bot) throw new ChannelError('BOT_TOKEN is not set.', 'no_bot');
-  const id = normalizeChannelId(rawId ?? (await getSetting('channel_id')));
+  const { api } = activeBot();
+  const id = normalizeChannelId(rawId ?? (await channelId()));
   if (!id) throw new ChannelError('Enter a channel username (@mychannel) or numeric id (-100…).', 'bad_request');
   let chat;
-  try { chat = await bot.api.getChat(id); }
+  try { chat = await api.getChat(id); }
   catch (e) { throw new ChannelError(`Channel not found or the bot isn't a member: ${e.description || e.message}`, 'not_found'); }
-  const me = await bot.api.getMe();
+  const me = await api.getMe();
   let member;
-  try { member = await bot.api.getChatMember(chat.id, me.id); }
+  try { member = await api.getChatMember(chat.id, me.id); }
   catch (e) { throw new ChannelError(`Bot is not in this channel: ${e.description || e.message}`, 'not_member'); }
   const isAdmin = member.status === 'administrator' || member.status === 'creator';
   const canPost = chat.type === 'channel' ? isAdmin && (member.status === 'creator' || member.can_post_messages !== false) : ['administrator', 'creator', 'member'].includes(member.status);

@@ -4,12 +4,13 @@ import prisma from '../../db.js';
 import { requireAuth } from '../auth.js';
 import { num } from '../../utils.js';
 import { emojiPlain } from '../../emoji.js';
-import { getAllSettings, setSettings } from '../../services/settings.js';
+import { getAllSettings, getSetting, setSettings } from '../../services/settings.js';
 import { STOCK_COUNT, stockOf } from '../../services/stock.js';
 import {
-  normalizeChannelId, testConnection, postTestMessage, postDailyStock, postProduct,
+  asBrand, normalizeChannelId, testConnection, postTestMessage, postDailyStock, postProduct,
   postPriceUpdate, postSoldOut, postCustom, formatAnnouncement, deletePost, schedulerStatus, buildDailyStock,
 } from '../../services/channel.js';
+import { isRunning, refreshResellerBot } from '../../reseller/bots.js';
 
 const router = express.Router();
 router.use(requireAuth);
@@ -22,26 +23,85 @@ function fail(res, e) {
 }
 
 // Block accidental double clicks: same manual post within 30 seconds.
-async function recentDuplicate(kind, productId) {
+async function recentDuplicate(kind, brand, where) {
   return prisma.channelPost.findFirst({
-    where: { kind, productId: productId ?? null, status: { in: ['pending', 'sent'] }, createdAt: { gte: new Date(Date.now() - 30_000) } },
+    where: { kind, brandBotId: brand?.id ?? null, ...where, status: { in: ['pending', 'sent'] }, createdAt: { gte: new Date(Date.now() - 30_000) } },
   });
 }
+
+// ---------------------------------------------------------------- brands
+
+// A post can go to several shops at once: "main" and/or own-brand ids.
+const ownBrands = () => prisma.resellerBot.findMany({ where: { isOwnBrand: true }, orderBy: { id: 'asc' } });
+
+const brandOut = (b) => ({ id: b.id, name: b.shopName || `@${b.username}`, username: b.username, channelId: b.postChannelId, running: isRunning(b.id) });
+
+async function findBrand(id) {
+  const brand = /^\d{1,9}$/.test(String(id)) ? await prisma.resellerBot.findUnique({ where: { id: Number(id) } }) : null;
+  if (!brand?.isOwnBrand) throw Object.assign(new Error('Brand not found'), { code: 'not_found' });
+  return brand;
+}
+
+// Run one post for every ticked shop. One shop failing (bot stopped, no channel)
+// must not stop the others, so each gets its own result.
+async function postToTargets(req, res, { kind, dupWhere, duplicateError }, post) {
+  const targets = [...new Set((req.body?.targets === undefined ? ['main'] : [].concat(req.body.targets)).map(String))];
+  if (!targets.length) return res.status(400).json({ error: 'Tick at least one brand to post to' });
+  const results = [];
+  for (const target of targets) {
+    const r = { target, name: target };
+    results.push(r);
+    try {
+      const brand = target === 'main' ? null : await findBrand(target);
+      r.name = brand ? brandOut(brand).name : await getSetting('shop_name');
+      if (await recentDuplicate(kind, brand, dupWhere)) throw new Error(duplicateError);
+      r.post = await asBrand(brand, post);
+      r.ok = true;
+    } catch (e) {
+      r.ok = false;
+      r.error = e.message;
+    }
+  }
+  return res.json({ ok: results.every((r) => r.ok), results });
+}
+
+router.put('/brands/:id', async (req, res) => {
+  try {
+    const brand = await findBrand(req.params.id);
+    const raw = String(req.body?.channel_id || '').trim();
+    const id = normalizeChannelId(raw);
+    if (raw && !id) return res.status(400).json({ error: 'Channel must be @username, a t.me link, or a numeric id like -1001234567890' });
+    const updated = await prisma.resellerBot.update({ where: { id: brand.id }, data: { postChannelId: id } });
+    await refreshResellerBot(brand.id);
+    res.json({ ok: true, brand: brandOut(updated) });
+  } catch (e) { fail(res, e); }
+});
+
+router.post('/brands/:id/test', async (req, res) => {
+  try {
+    const brand = await findBrand(req.params.id);
+    res.json({ ok: true, ...(await asBrand(brand, () => testConnection(req.body?.channel_id))) });
+  } catch (e) { res.json({ ok: false, error: e.message, code: e.code }); }
+});
 
 router.get('/', async (req, res) => {
   const s = await getAllSettings(true);
   const settings = Object.fromEntries(KEYS.map((k) => [k, s[k] ?? '']));
-  const [posts, status] = await Promise.all([
+  const [posts, status, brands] = await Promise.all([
     prisma.channelPost.findMany({ orderBy: { id: 'desc' }, take: 40 }),
     schedulerStatus(),
+    ownBrands(),
   ]);
+  const brandNames = new Map(brands.map((b) => [b.id, brandOut(b).name]));
   const names = new Map((await prisma.product.findMany({
     where: { id: { in: posts.map((p) => p.productId).filter(Boolean) } }, select: { id: true, name: true },
   })).map((p) => [p.id, p.name]));
   res.json({
     settings,
     status,
-    posts: posts.map((p) => ({ ...p, productName: p.productId ? names.get(p.productId) || `#${p.productId}` : null })),
+    shopName: s.shop_name,
+    brands: brands.map(brandOut),
+    posts: posts.map((p) => ({ ...p, brandName: p.brandBotId ? brandNames.get(p.brandBotId) || 'Deleted brand' : s.shop_name, productName: p.productId ? names.get(p.productId) || `#${p.productId}` : null })),
   });
 });
 
@@ -79,8 +139,11 @@ router.post('/test-message', async (req, res) => {
 
 // Plain-text preview of today's stock post for the panel.
 router.get('/preview/daily', async (req, res) => {
-  const { text, count } = await buildDailyStock();
-  res.json({ text, count });
+  try {
+    const target = String(req.query.target || 'main');
+    const brand = target === 'main' ? null : await findBrand(target);
+    res.json(await asBrand(brand, buildDailyStock));
+  } catch (e) { fail(res, e); }
 });
 
 // Products the channel can post about (same list the shop sells).
@@ -99,9 +162,10 @@ router.get('/products', async (req, res) => {
 });
 
 router.post('/post/daily', async (req, res) => {
-  if (await recentDuplicate('daily_stock', null)) return res.status(409).json({ error: 'Today Stock was just posted — wait 30 seconds to post again.' });
-  try { res.json({ ok: true, post: await postDailyStock({ createdBy: req.admin?.username || 'admin' }) }); }
-  catch (e) { fail(res, e); }
+  const createdBy = req.admin?.username || 'admin';
+  await postToTargets(req, res, {
+    kind: 'daily_stock', dupWhere: { productId: null }, duplicateError: 'Today Stock was just posted — wait 30 seconds to post again.',
+  }, () => postDailyStock({ createdBy }));
 });
 
 router.post('/post/product', async (req, res) => {
@@ -110,34 +174,30 @@ router.post('/post/product', async (req, res) => {
   if (!Number.isInteger(productId)) return res.status(400).json({ error: 'Choose a product' });
   const kind = { product: 'product', price_update: 'price_update', sold_out: 'sold_out' }[type];
   if (!kind) return res.status(400).json({ error: 'Unknown post type' });
-  if (await recentDuplicate(kind, productId)) return res.status(409).json({ error: 'This was just posted — wait 30 seconds to post it again.' });
   const by = req.admin?.username || 'admin';
-  try {
-    const post = kind === 'price_update'
-      ? await postPriceUpdate(productId, { oldPrice: req.body?.oldPrice, createdBy: by })
-      : kind === 'sold_out'
-        ? await postSoldOut(productId, { createdBy: by })
-        : await postProduct(productId, { createdBy: by });
-    res.json({ ok: true, post });
-  } catch (e) { fail(res, e); }
+  await postToTargets(req, res, {
+    kind, dupWhere: { productId }, duplicateError: 'This was just posted — wait 30 seconds to post it again.',
+  }, () => {
+    if (kind === 'price_update') return postPriceUpdate(productId, { oldPrice: req.body?.oldPrice, createdBy: by });
+    if (kind === 'sold_out') return postSoldOut(productId, { createdBy: by });
+    return postProduct(productId, { createdBy: by });
+  });
 });
 
 router.post('/post/custom', async (req, res) => {
   const b = req.body || {};
-  const recent = await prisma.channelPost.findFirst({
-    where: { kind: 'custom', status: { in: ['pending', 'sent'] }, preview: formatAnnouncement(String(b.text || '').trim()).trim().slice(0, 300), createdAt: { gte: new Date(Date.now() - 30_000) } },
-  });
-  if (recent) return res.status(409).json({ error: 'This message was just posted — wait 30 seconds to post it again.' });
-  try {
-    const websiteUrl = String(b.websiteUrl || '').trim();
-    const post = await postCustom({
-      text: b.text, shopButton: Boolean(b.shopButton), websiteButton: Boolean(b.websiteButton), websiteUrl,
-      buttonText: b.buttonText, buttonUrl: b.buttonUrl, createdBy: req.admin?.username || 'admin',
-    });
-    // Remember the website link for next time.
-    if (b.websiteButton && websiteUrl) await setSettings({ channel_website_url: websiteUrl.slice(0, 300) });
-    res.json({ ok: true, post });
-  } catch (e) { fail(res, e); }
+  const websiteUrl = String(b.websiteUrl || '').trim();
+  const createdBy = req.admin?.username || 'admin';
+  // Remember the main shop's website link for next time.
+  if (b.websiteButton && /^https?:\/\//i.test(websiteUrl)) await setSettings({ channel_website_url: websiteUrl.slice(0, 300) });
+  await postToTargets(req, res, {
+    kind: 'custom',
+    dupWhere: { preview: formatAnnouncement(String(b.text || '').trim()).trim().slice(0, 300) },
+    duplicateError: 'This message was just posted — wait 30 seconds to post it again.',
+  }, () => postCustom({
+    text: b.text, shopButton: Boolean(b.shopButton), websiteButton: Boolean(b.websiteButton), websiteUrl,
+    buttonText: b.buttonText, buttonUrl: b.buttonUrl, createdBy,
+  }));
 });
 
 router.post('/posts/:id/delete', async (req, res) => {

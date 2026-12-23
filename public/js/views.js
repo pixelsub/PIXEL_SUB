@@ -1009,6 +1009,9 @@ const Views = (() => {
   const POST_KIND = { daily_stock: '📦 Today Stock', new_product: '🆕 New product', product: '🛍 Product', price_update: '💲 Price update', sold_out: '❌ Sold out', custom: '✏️ Custom', test: '🧪 Test', inline_stock: '💎 Today Stock (inline)' };
   const POST_BADGE = { sent: 'DELIVERED', failed: 'FAILED', pending: 'PENDING', skipped: 'EXPIRED', unknown: 'EXPIRED', deleted: 'CANCELLED' };
 
+  // Which shops are ticked on the Channel page: "main" and/or brand ids.
+  let channelTargets = new Set(['main']);
+
   async function channel() {
     loading();
     let d, prods;
@@ -1016,6 +1019,75 @@ const Views = (() => {
     const s = d.settings; const st = d.status;
     const f = (id) => document.getElementById(id);
     const run = async (btn, fn) => { btn.disabled = true; try { await fn(); } catch (e) { toast(e.message, 'bad'); } btn.disabled = false; };
+
+    // ---------- post to (brand ticks) ----------
+    const brands = d.brands || [];
+    const shops = [
+      { key: 'main', name: d.shopName || 'Main shop', channelId: s.channel_id, username: st.botUsername, running: true },
+      ...brands.map((b) => ({ key: String(b.id), ...b })),
+    ];
+    // A brand without a channel or a running bot can't be posted to.
+    const ready = (t) => t.key === 'main' || Boolean(t.channelId && t.running);
+    channelTargets = new Set(shops.filter((t) => channelTargets.has(t.key) && ready(t)).map((t) => t.key));
+    const ticked = () => shops.filter((t) => channelTargets.has(t.key));
+    const tickedNames = () => ticked().map((t) => t.name).join(', ');
+    const targetHint = el('div', { class: 'hint', style: 'margin-top:10px' });
+    const renderTargets = () => {
+      shops.forEach((t) => { const c = f(`ch-to-${t.key}`); if (c) c.checked = channelTargets.has(t.key); });
+      targetHint.textContent = channelTargets.size ? `Manual posts go to: ${tickedNames()}` : '⚠️ Nothing is ticked. Tick at least one brand to post.';
+    };
+    const targetRow = (t) => el('div', { class: 'row-flex', style: 'padding:10px 0;border-top:1px solid rgba(128,128,128,.2);flex-wrap:wrap' }, [
+      el('label', { class: 'row-flex', style: `flex:1;min-width:200px;${ready(t) ? 'cursor:pointer' : 'opacity:.6'}` }, [
+        el('input', {
+          type: 'checkbox', id: `ch-to-${t.key}`, style: 'width:18px;height:18px;flex:none', disabled: ready(t) ? null : 'disabled',
+          onchange: (e) => { if (e.target.checked) channelTargets.add(t.key); else channelTargets.delete(t.key); renderTargets(); },
+        }),
+        el('div', {}, [
+          el('div', { class: 't-strong', text: t.name }),
+          el('div', { class: 't-muted', style: 'font-size:12px', text: [t.username ? `@${t.username}` : null, t.channelId ? `channel ${t.channelId}` : 'no channel set', t.running ? null : 'bot is not running'].filter(Boolean).join(' · ') }),
+        ]),
+      ]),
+      t.key === 'main' ? null : el('button', { class: 'btn btn-sm', text: t.channelId ? '✎ Change channel' : '＋ Set channel', onclick: () => brandChannelModal(t) }),
+    ]);
+    const targetsCard = brands.length ? el('div', { class: 'card', style: 'margin-bottom:18px' }, [
+      el('div', { class: 'card-head' }, [el('h3', { text: '📢 Post to' }), el('div', { class: 'sub', text: 'Tick the brands your manual posts go to' })]),
+      ...shops.map(targetRow),
+      targetHint,
+    ]) : null;
+
+    function brandChannelModal(t) {
+      const out = el('div', { style: 'margin-top:10px' });
+      const show = (r) => out.replaceChildren(el('div', { class: `toast ${r.ok && r.canPost ? 'good' : 'bad'}` }, [
+        el('span', { class: 'tc', text: r.ok && r.canPost ? '✅' : '⚠️' }),
+        el('div', { text: !r.ok ? r.error : r.canPost ? `${r.title}: @${t.username} can post here` : r.hint }),
+      ]));
+      const val = () => f('ch-brand-id').value.trim();
+      const test = el('button', { class: 'btn', text: '🔌 Test connection' });
+      test.onclick = () => run(test, async () => show(await API.post(`/channel/brands/${t.id}/test`, { channel_id: val() })));
+      const save = el('button', { class: 'btn btn-primary', text: 'Save' });
+      save.onclick = () => run(save, async () => {
+        await API.put(`/channel/brands/${t.id}`, { channel_id: val() });
+        closeModal(); toast(`${t.name} channel saved`); channel();
+      });
+      modal({
+        title: `${t.name} channel`,
+        subtitle: `First add @${t.username} to this channel as an administrator with “Post messages”.`,
+        body: el('div', {}, [field('Channel (@username, t.me link or -100… id)', `<input id="ch-brand-id" class="mono" value="${esc(t.channelId || '')}" placeholder="@mychannel" />`, true), out]),
+        footer: [el('button', { class: 'btn btn-ghost', text: 'Cancel', onclick: closeModal }), test, save],
+      });
+    }
+
+    // Post to every ticked shop. True when all of them worked. Otherwise only
+    // the failed ones stay ticked, so pressing Post again can't post twice.
+    const postTo = async (path, payload, done) => {
+      if (!channelTargets.size) { toast('Tick at least one brand to post to', 'bad'); return false; }
+      const r = await API.post(path, { ...payload, targets: [...channelTargets] });
+      const good = r.results.filter((x) => x.ok), bad = r.results.filter((x) => !x.ok);
+      if (good.length) toast(`${done}: ${good.map((x) => x.name).join(', ')}`);
+      bad.forEach((x) => toast(`${x.name}: ${x.error}`, 'bad'));
+      if (bad.length && good.length) { channelTargets = new Set(bad.map((x) => x.target)); renderTargets(); }
+      return !bad.length;
+    };
 
     // ---------- settings ----------
     const sw = (id, on) => `<label class="switch"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}/><span class="track"></span></label>`;
@@ -1049,7 +1121,7 @@ const Views = (() => {
     testMsgBtn.onclick = () => run(testMsgBtn, async () => { await API.post('/channel/test-message'); toast('Test message posted to the channel'); channel(); });
 
     const settingsCard = el('div', { class: 'card' }, [
-      el('div', { class: 'card-head' }, [el('h3', { text: '⚙️ Channel settings' }), el('div', { class: 'sub', text: `Times are ${st.timezone} (now ${String(Math.floor(st.now.minutes / 60)).padStart(2, '0')}:${String(st.now.minutes % 60).padStart(2, '0')})` })]),
+      el('div', { class: 'card-head' }, [el('h3', { text: brands.length ? `⚙️ ${d.shopName || 'Main shop'} channel settings` : '⚙️ Channel settings' }), el('div', { class: 'sub', text: `Times are ${st.timezone} (now ${String(Math.floor(st.now.minutes / 60)).padStart(2, '0')}:${String(st.now.minutes % 60).padStart(2, '0')})` })]),
       el('div', { class: 'form-grid' }, [
         field('Channel (@username, t.me link or -100… id)', `<input id="ch-id" class="mono" value="${esc(s.channel_id)}" placeholder="@mychannel" />`, true),
       ]),
@@ -1075,21 +1147,26 @@ const Views = (() => {
     const prodOptions = prods.products.map((p) => `<option value="${p.id}">${esc(`${p.emoji} ${p.name} — ${money(p.price)} · ${p.stock == null ? '♾️' : p.stock + ' left'}${p.isActive ? '' : ' (hidden)'}`)}</option>`).join('');
     const dailyBtn = el('button', { class: 'btn btn-primary', html: '📦 Post Today Stock now' });
     dailyBtn.onclick = () => run(dailyBtn, async () => {
-      if (!(await confirmDialog({ title: 'Post Today Stock now?', message: 'This posts the current stock list to your channel now (the automatic daily post still runs at its time).', confirmText: 'Post' }))) return;
-      await API.post('/channel/post/daily'); toast('Today Stock posted'); channel();
+      if (!channelTargets.size) return toast('Tick at least one brand to post to', 'bad');
+      if (!(await confirmDialog({ title: 'Post Today Stock now?', message: `This posts the current stock list now to: ${tickedNames()}. The automatic post still runs at its time.`, confirmText: 'Post' }))) return;
+      if (await postTo('/channel/post/daily', {}, 'Today Stock posted')) channel();
     });
     const previewBtn = el('button', { class: 'btn', text: '👁 Preview' });
     previewBtn.onclick = () => run(previewBtn, async () => {
-      const r = await API.get('/channel/preview/daily');
-      modal({ title: 'Today Stock preview', subtitle: `${r.count} products · formatting shown as plain text`, body: el('pre', { style: 'white-space:pre-wrap;font-size:13px;max-height:60vh;overflow:auto', text: r.text.replace(/<[^>]+>/g, '') }), footer: [el('button', { class: 'btn', text: 'Close', onclick: closeModal })], wide: true });
+      const list = ticked();
+      if (!list.length) return toast('Tick at least one brand to preview', 'bad');
+      const previews = await Promise.all(list.map((t) => API.get(`/channel/preview/daily?target=${t.key}`)));
+      modal({ title: 'Today Stock preview', subtitle: 'Formatting shown as plain text', body: el('div', { style: 'max-height:60vh;overflow:auto' }, previews.flatMap((r, i) => [
+        el('div', { class: 't-strong', style: 'margin:10px 0 6px', text: `${list[i].name} · ${r.count} products` }),
+        el('pre', { style: 'white-space:pre-wrap;font-size:13px', text: r.text.replace(/<[^>]+>/g, '') }),
+      ])), footer: [el('button', { class: 'btn', text: 'Close', onclick: closeModal })], wide: true });
     });
 
     const typeSel = `<select id="ch-ptype"><option value="product">🛍 Product post</option><option value="price_update">💲 Price update</option><option value="sold_out">❌ Sold-out announcement</option></select>`;
     const prodBtn = el('button', { class: 'btn btn-primary', text: 'Post to channel' });
     prodBtn.onclick = () => run(prodBtn, async () => {
       const type = f('ch-ptype').value;
-      await API.post('/channel/post/product', { productId: Number(f('ch-prod').value), type, oldPrice: f('ch-old').value });
-      toast('Posted to the channel'); f('ch-old').value = ''; channel();
+      if (await postTo('/channel/post/product', { productId: Number(f('ch-prod').value), type, oldPrice: f('ch-old').value }, 'Posted')) channel();
     });
 
     // ---------- custom message: easy formatting + live preview ----------
@@ -1172,11 +1249,11 @@ const Views = (() => {
     customBtn.onclick = () => run(customBtn, async () => {
       const text = f('ch-text').value.trim();
       if (!text) return toast('Write a message first', 'bad');
-      await API.post('/channel/post/custom', {
+      const ok = await postTo('/channel/post/custom', {
         text, shopButton: f('ch-shopbtn').checked, websiteButton: f('ch-webbtn').checked, websiteUrl: f('ch-wurl').value.trim(),
         buttonText: f('ch-btext').value.trim(), buttonUrl: f('ch-burl').value.trim(),
-      });
-      toast('Message posted'); f('ch-text').value = ''; renderPreview(); channel();
+      }, 'Message posted');
+      if (ok) channel();
     });
 
     const manualCard = el('div', { class: 'card' }, [
@@ -1199,7 +1276,7 @@ const Views = (() => {
       el('div', { class: 'form-grid', style: 'margin-top:8px' }, [
         field('Add “🤖 Order Now” (bot) button', sw('ch-shopbtn', true)),
         field('Add “🌐 Website” button', sw('ch-webbtn', true)),
-        field('Website link', `<input id="ch-wurl" placeholder="https://reseller.pixelsub.shop" value="${String(s.channel_website_url || 'https://reseller.pixelsub.shop').replace(/"/g, '&quot;')}" />`, true),
+        field(brands.length ? `${esc(d.shopName || 'Main shop')} website link (each brand uses its own website)` : 'Website link', `<input id="ch-wurl" placeholder="https://reseller.pixelsub.shop" value="${String(s.channel_website_url || 'https://reseller.pixelsub.shop').replace(/"/g, '&quot;')}" />`, true),
         field('Extra button text (optional)', `<input id="ch-btext" placeholder="e.g. Join group" />`),
         field('Extra button link', `<input id="ch-burl" placeholder="https://…" />`, true),
       ]),
@@ -1210,10 +1287,10 @@ const Views = (() => {
     const histBody = d.posts.length
       ? el('div', { class: 'table-wrap' }, [(() => {
           const t = el('table');
-          t.appendChild(el('thead', {}, [el('tr', {}, ['When', 'Type', 'Product', 'Status', 'By', ''].map((h) => el('th', { text: h })))]));
-          const chUser = (s.channel_id || '').startsWith('@') ? s.channel_id.slice(1) : null;
+          t.appendChild(el('thead', {}, [el('tr', {}, ['When', 'Type', ...(brands.length ? ['Brand'] : []), 'Product', 'Status', 'By', ''].map((h) => el('th', { text: h })))]));
           t.appendChild(el('tbody', {}, d.posts.map((p) => {
             const firstMsg = (p.messageIds || '').split(',').filter(Boolean)[0];
+            const chUser = (p.chatId || '').startsWith('@') ? p.chatId.slice(1) : null;
             const actions = [];
             if (firstMsg && chUser) actions.push(el('a', { class: 'btn btn-sm', href: `https://t.me/${chUser}/${firstMsg}`, target: '_blank', rel: 'noopener', text: 'Open' }));
             if (p.status === 'sent' && firstMsg) actions.push(el('button', { class: 'btn btn-sm btn-danger', text: 'Delete', onclick: async (e) => {
@@ -1223,6 +1300,7 @@ const Views = (() => {
             return el('tr', {}, [
               el('td', { class: 't-muted', text: dateTime(p.createdAt) }),
               el('td', { text: POST_KIND[p.kind] || p.kind }),
+              brands.length ? el('td', { text: p.brandName }) : null,
               el('td', { text: p.productName || '—' }),
               el('td', {}, [el('span', { class: `badge ${POST_BADGE[p.status] || 'PENDING'}`, text: p.status }), p.error ? el('div', { class: 't-muted', style: 'font-size:11px;max-width:260px', text: p.error }) : null]),
               el('td', { class: 't-muted', text: p.createdBy }),
@@ -1234,11 +1312,13 @@ const Views = (() => {
       : emptyState('📭', 'Nothing posted yet');
 
     mount(el('div', {}, [
+      targetsCard,
       el('div', { class: 'grid cols-2' }, [settingsCard, manualCard]),
       el('div', { class: 'card', style: 'margin-top:18px' }, [el('div', { class: 'card-head' }, [el('h3', { text: '🗂 Post history' }), el('div', { class: 'sub', text: 'Last 40 posts' })]), histBody]),
     ]));
     ['ch-shopbtn', 'ch-webbtn'].forEach((id) => f(id)?.addEventListener('change', renderPreview));
     renderPreview();
+    renderTargets();
   }
 
   // ============================ SUPPLIERS ============================
