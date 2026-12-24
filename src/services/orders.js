@@ -62,9 +62,9 @@ async function createProviderInvoiceInner(provider, { amount, currency, orderId,
   if (provider === 'EPS') {
     const rate = await eps.getBdtRate();
     const bdtAmount = eps.toBdt(amount, rate);
-    const merchantTransactionId = eps.newMerchantTransactionId();
     const name = [user?.firstName, user?.lastName].filter(Boolean).join(' ') || (user?.username ? `@${user.username}` : '');
-    const inv = await eps.initializePayment({ merchantTransactionId, orderId, bdtAmount, productName: description, customer: { name } });
+    const inv = await eps.createPayment({ orderId, bdtAmount, productName: description, customer: { name } });
+    const { merchantTransactionId } = inv;
     return {
       uuid: inv.transactionId || merchantTransactionId,
       url: inv.redirectUrl,

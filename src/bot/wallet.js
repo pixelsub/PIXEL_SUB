@@ -4,6 +4,7 @@ import prisma from '../db.js';
 import config from '../config.js';
 import logger from '../logger.js';
 import { money, num, escapeHtml } from '../utils.js';
+import { runEpsInBackground } from './background.js';
 import { createTopUpOrder, createManualTopUpOrder, notifyManualPending } from '../services/orders.js';
 import { payKeyboard, manualPayKeyboard, NOWPAYMENTS_FEE_NOTE } from './keyboards.js';
 import { sendMessageSafe } from './delivery.js';
@@ -82,6 +83,11 @@ async function ack(ctx, text) {
 }
 
 async function startTopUp(ctx, amount, provider = 'CRYPTOMUS') {
+  if (provider === 'EPS') return runEpsInBackground(ctx, () => createTopUp(ctx, amount, provider));
+  return createTopUp(ctx, amount, provider);
+}
+
+async function createTopUp(ctx, amount, provider) {
   // Old Crypto buttons stay in chats after the admin switches crypto off.
   if (!(await providerEnabled(provider))) {
     if (ctx.callbackQuery) {

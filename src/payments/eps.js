@@ -28,6 +28,10 @@ const { username, password, hashKey, merchantId, storeId, apiBase, bridgeUrl, br
 // When the bridge is set, payments go through the website (see config.js).
 const useBridge = Boolean(bridgeUrl && bridgeSecret);
 
+function httpError(message, status) {
+  return Object.assign(new Error(message), { status });
+}
+
 async function bridge(method, path, body) {
   const res = await fetch(`${bridgeUrl}${path}`, {
     method,
@@ -38,9 +42,9 @@ async function bridge(method, path, body) {
   const text = await res.text();
   let json;
   try { json = JSON.parse(text); } catch {
-    throw new Error(`EPS bridge ${path} returned non-JSON (${res.status}): ${text.slice(0, 200)}`);
+    throw httpError(`EPS bridge ${path} returned non-JSON (${res.status}): ${text.slice(0, 200)}`, res.status);
   }
-  if (!res.ok) throw new Error(`EPS bridge ${path} error (${res.status}): ${json.error || text.slice(0, 200)}`);
+  if (!res.ok) throw httpError(`EPS bridge ${path} error (${res.status}): ${json.error || text.slice(0, 200)}`, res.status);
   return json;
 }
 
@@ -71,11 +75,11 @@ async function call(method, path, { hashOf, body, auth = true } = {}) {
   try {
     json = JSON.parse(text);
   } catch {
-    throw new Error(`EPS ${path} returned non-JSON (${res.status}): ${text.slice(0, 200)}`);
+    throw httpError(`EPS ${path} returned non-JSON (${res.status}): ${text.slice(0, 200)}`, res.status);
   }
   if (!res.ok) {
     if (res.status === 401) cachedToken = null;
-    throw new Error(`EPS ${path} error (${res.status}): ${json.errorMessage || json.ErrorMessage || json.title || text.slice(0, 200)}`);
+    throw httpError(`EPS ${path} error (${res.status}): ${json.errorMessage || json.ErrorMessage || json.title || text.slice(0, 200)}`, res.status);
   }
   return json;
 }
@@ -181,6 +185,36 @@ export async function initializePayment({ merchantTransactionId, orderId, bdtAmo
   const transactionId = json.TransactionId || json.transactionId;
   if (!redirectUrl) throw new Error(`EPS InitializeEPS failed: ${json.ErrorMessage || json.errorMessage || json.ErrorCode || 'no RedirectURL'}`);
   return { transactionId: transactionId ? String(transactionId) : null, redirectUrl };
+}
+
+// Gateway trouble (5xx, timeout, dropped connection) is worth another try;
+// a refusal (4xx, "Domain mismatch"…) would only be refused again.
+function isTemporary(e) {
+  return e.status >= 500 || e.name === 'TimeoutError' || (e.name === 'TypeError' && e.message === 'fetch failed');
+}
+
+const RETRY_WAITS_MS = [2_000, 5_000];
+const RETRY_WINDOW_MS = 30_000; // no new attempt after this, so nobody waits for minutes
+
+/**
+ * Start a payment, trying again when EPS is briefly down. Returns
+ * { merchantTransactionId, transactionId, redirectUrl }. Every attempt gets
+ * its own merchantTransactionId: after a timeout EPS may already know the old
+ * one. The customer never saw that link, so it can't be paid.
+ */
+export async function createPayment(args, { waitsMs = RETRY_WAITS_MS, windowMs = RETRY_WINDOW_MS } = {}) {
+  const startedAt = Date.now();
+  for (let attempt = 0; ; attempt++) {
+    const merchantTransactionId = newMerchantTransactionId();
+    try {
+      return { merchantTransactionId, ...(await initializePayment({ ...args, merchantTransactionId })) };
+    } catch (e) {
+      const waitMs = waitsMs[attempt];
+      if (waitMs === undefined || !isTemporary(e) || Date.now() - startedAt + waitMs > windowMs) throw e;
+      logger.warn({ orderId: args.orderId, attempt: attempt + 1, err: e.message.slice(0, 120) }, 'EPS payment failed — trying again');
+      await new Promise((r) => setTimeout(r, waitMs));
+    }
+  }
 }
 
 /** Authoritative status of a payment, looked up by our merchantTransactionId. */

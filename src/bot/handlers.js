@@ -8,6 +8,7 @@ import { getSetting, render } from '../services/settings.js';
 import { isEnabled as cryptoEnabled } from '../payments/cryptomus.js';
 import { isEnabled as nowpaymentsEnabled } from '../payments/nowpayments.js';
 import { isEnabled as epsEnabled, getBdtRate } from '../payments/eps.js';
+import { runEpsInBackground } from './background.js';
 import { createOrder, createManualOrder, notifyManualPending, reconcileOrder, payWithBalance, verifyBinanceByReference, verifyBybitByReference } from '../services/orders.js';
 import { showWallet, handleWalletText, clearWalletState } from './wallet.js';
 import { getWallet } from '../reseller/wallet.js';
@@ -844,7 +845,7 @@ export function registerHandlers(bot) {
     await doCheckout(ctx, Number(ctx.match[1]), Number(ctx.match[2]), 'NOWPAYMENTS');
   });
   bot.callbackQuery(/^epschk:(\d+):(\d+)$/, async (ctx) => {
-    await doCheckout(ctx, Number(ctx.match[1]), Number(ctx.match[2]), 'EPS');
+    await runEpsInBackground(ctx, () => doCheckout(ctx, Number(ctx.match[1]), Number(ctx.match[2]), 'EPS'));
   });
   bot.callbackQuery(/^paybal:(\d+):(\d+)$/, async (ctx) => {
     await doPayWithBalance(ctx, Number(ctx.match[1]), Number(ctx.match[2]));
