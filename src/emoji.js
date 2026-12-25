@@ -212,6 +212,14 @@ export function plainKeyboard(markup) {
 
 const hasIcons = (markup) => Boolean(markup?.inline_keyboard?.some((row) => row.some((b) => b?.icon_custom_emoji_id)));
 
+// Ids of the premium emoji in a message, to find the refused one from the log.
+// Only the ids: the text can hold an API key or delivered account details.
+function premiumEmojiIn(payload) {
+  const inText = [...String(payload.text ?? payload.caption ?? '').matchAll(/<tg-emoji emoji-id="(\d+)"/g)].map((m) => m[1]);
+  const onButtons = (payload.reply_markup?.inline_keyboard ?? []).flat().map((b) => b?.icon_custom_emoji_id).filter(Boolean);
+  return [...new Set([...inText, ...onButtons])];
+}
+
 let onDecorationFailure = () => {};
 export function setDecorationFailureLogger(fn) { onDecorationFailure = fn; }
 
@@ -238,7 +246,7 @@ export function createPremiumEmojiTransformer(isPremium = () => true) {
     const res = await prev(method, decorated, signal);
     if (!payload || sameContent(decorated, payload)) return sendPlainIfRefused(prev, method, decorated, signal, res);
     if (res && res.ok === false && res.error_code === 400) {
-      onDecorationFailure({ method, description: res.description, text: String(decorated.text ?? decorated.caption ?? '').slice(0, 300) });
+      onDecorationFailure({ method, description: res.description, emoji: premiumEmojiIn(decorated) });
       return sendPlainIfRefused(prev, method, payload, signal, await prev(method, payload, signal));
     }
     return res;
