@@ -10,6 +10,7 @@ import { sendMessageSafe } from './delivery.js';
 import { approveManualPayment, declineManualPayment } from '../services/orders.js';
 import { bot } from './instance.js';
 import { setSetting } from '../services/settings.js';
+import { broadcastStock } from '../services/restock.js';
 import { isConfigured as cryptomusConfigured, isEnabled as cryptomusEnabled } from '../payments/cryptomus.js';
 import { isConfigured as nowpaymentsConfigured, isEnabled as nowpaymentsEnabled } from '../payments/nowpayments.js';
 import { isConfigured as epsConfigured, isEnabled as epsEnabled, getBdtRate } from '../payments/eps.js';
@@ -551,25 +552,13 @@ async function handleAdminText(ctx) {
     // --- Stock Update Broadcast ---
     const p = await prisma.product.findUnique({ where: { id: st.productId } });
     if (p && p.isActive) {
-      const users = await prisma.user.findMany({ where: { isBanned: false }, select: { telegramId: true } });
-      const msg =
+      broadcastStock(p, (price) =>
         `🔔 <b>Stock Update!</b>\n\n` +
         `${emojiHtml(p.emoji)} <b>${escapeHtml(p.name)}</b> is back in stock — ${lines.length} new unit(s) added!\n` +
-        `💵 Price: <b>${money(num(p.price))}</b> each\n` +
+        `💵 Price: <b>${price}</b> each\n` +
         `📦 Total in stock now: <b>${available}</b>\n\n` +
-        `Tap below to grab one before it's gone.`;
-      const buyKb = { inline_keyboard: [[productButton(p, 'Buy Now', `p:${p.id}`, { style: 'success' })]] };
-      (async () => {
-        for (const u of users) {
-          try {
-            await bot.api.sendMessage(u.telegramId.toString(), msg, {
-              parse_mode: 'HTML',
-              reply_markup: buyKb,
-            });
-          } catch (_) {}
-          await sleep(40);
-        }
-      })().catch((e) => logger.error({ err: e.message }, 'stock broadcast failed'));
+        `Tap below to grab one before it's gone.`
+      ).catch((e) => logger.error({ err: e.message }, 'stock broadcast failed'));
     }
     // --- End Broadcast ---
 
