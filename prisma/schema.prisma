@@ -182,6 +182,7 @@ model Order {
   // one incoming payment can never be used to settle two different orders.
   externalTxId   String?       @unique
   payUrl         String?       // hosted checkout url
+  payAddress     String?       // deposit address shown in the chat (NOWPayments, USDT BEP20)
   payCurrency    String?       // crypto the user actually paid in
   payAmount      String?       // crypto amount
   network        String?

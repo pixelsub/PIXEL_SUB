@@ -3,18 +3,18 @@ import config from '../config.js';
 import logger from '../logger.js';
 import { getSetting } from '../services/settings.js';
 
-// NOWPayments (https://nowpayments.io) hosted crypto invoices.
+// NOWPayments (https://nowpayments.io): USDT on BNB Smart Chain (BEP20) only.
 //
-// Flow: we create an invoice (POST /invoice) and send the customer to its
-// invoice_url. Once they pick a coin NOWPayments creates a *payment* with its
-// own payment_id and starts POSTing IPN callbacks to us. The IPN is signed
-// (HMAC-SHA512 over the key-sorted JSON body); after checking it we always
-// re-read the payment with GET /payment/:id — that server-to-server answer is
-// the only thing delivery is based on, exactly like the Cryptomus flow.
+// Flow: we create a payment (POST /payment) and show its deposit address and
+// exact amount in the chat, so the customer never leaves the bot. NOWPayments
+// POSTs signed IPN callbacks (HMAC-SHA512 over the key-sorted JSON body) as it
+// progresses; we always re-read the payment with GET /payment/:id — that
+// server-to-server answer is what delivery is based on. The payment_id is
+// known from the start and stored on the order (paymentRef), so the poller and
+// the "Check Payment Status" button work even if no IPN ever arrives.
 //
-// Note: looking a payment up by *invoice* id needs a JWT login (email +
-// password), so we deliberately don't. The payment_id from the first IPN is
-// stored on the order (paymentRef) and the poller re-checks it from then on.
+// Orders made before this used a hosted invoice page (payUrl) and learn their
+// payment_id from the first IPN; they are still settled the same way.
 
 const { apiKey, ipnSecret, apiBase } = config.nowpayments;
 
@@ -45,30 +45,49 @@ async function request(method, path, body) {
   return json;
 }
 
+export const PAY_CURRENCY = 'usdtbsc'; // USDT on BNB Smart Chain (BEP20)
+
 /**
- * Create a hosted invoice. The customer chooses the coin on the NOWPayments page.
- * @returns {{ id: string, invoice_url: string }}
+ * Create a payment and get the address to pay to.
+ * Throws with code AMOUNT_TOO_SMALL when it is under NOWPayments' minimum.
+ * @returns {{ id: string, address: string, amount: string, payMinutes: number|null }}
  */
-export async function createInvoice({ amount, currency, orderId, description }) {
+export async function createPayment({ amount, currency, orderId, description }) {
   const callbackUrl = `${config.publicUrl}/api/webhook/nowpayments`;
   const body = {
     price_amount: Number(Number(amount).toFixed(2)),
     price_currency: String(currency || config.shop.currency).toLowerCase(),
+    pay_currency: PAY_CURRENCY,
     order_id: orderId,
     // ASCII only: non-ASCII characters are serialized differently by
     // NOWPayments' IPN signer and broke signature checks.
     order_description: String(description || orderId).replace(/[^\x20-\x7e]/g, '').replace(/\s+/g, ' ').trim().slice(0, 200) || orderId,
     ipn_callback_url: callbackUrl,
-    success_url: 'https://t.me',
-    cancel_url: 'https://t.me',
     // NOWPayments fees go on top of the customer's amount. Only valid with a
     // fixed rate, so both flags travel together.
     ...(config.nowpayments.feePaidByUser ? { is_fixed_rate: true, is_fee_paid_by_user: true } : {}),
   };
-  logger.info({ orderId, amount: body.price_amount, callbackUrl }, 'Creating NOWPayments invoice');
-  const inv = await request('POST', '/invoice', body);
-  if (!inv?.id || !inv?.invoice_url) throw new Error('NOWPayments invoice response missing id/invoice_url');
-  return { id: String(inv.id), invoice_url: inv.invoice_url };
+  logger.info({ orderId, amount: body.price_amount, callbackUrl }, 'Creating NOWPayments payment');
+  let p;
+  try {
+    p = await request('POST', '/payment', body);
+  } catch (e) {
+    if (e.nowpayments?.code === 'AMOUNT_MINIMAL_ERROR' || /too small|less than minimal|minimal amount/i.test(e.message)) e.code = 'AMOUNT_TOO_SMALL';
+    throw e;
+  }
+  // Customers send money to whatever we show, so show nothing that is not
+  // plainly a BEP20 USDT payment for this order.
+  const ok = p?.payment_id && /^0x[0-9a-fA-F]{40}$/.test(p.pay_address || '') && Number(p.pay_amount) > 0
+    && String(p.pay_currency).toLowerCase() === PAY_CURRENCY && String(p.order_id) === String(orderId);
+  if (!ok) throw new Error('NOWPayments payment response is not a USDT BEP20 payment for this order');
+  const until = Date.parse(p.expiration_estimate_date || p.valid_until || '');
+  const minutes = Math.floor((until - Date.now()) / 60_000);
+  return {
+    id: String(p.payment_id),
+    address: p.pay_address,
+    amount: String(p.pay_amount),
+    payMinutes: minutes > 0 ? Math.min(minutes, config.shop.orderExpiryMin) : null,
+  };
 }
 
 /** Authoritative payment status (server-to-server, API key auth). */

@@ -6,7 +6,8 @@ import logger from '../logger.js';
 import { money, num, escapeHtml } from '../utils.js';
 import { runEpsInBackground } from './background.js';
 import { createTopUpOrder, createManualTopUpOrder, notifyManualPending } from '../services/orders.js';
-import { payKeyboard, manualPayKeyboard, NOWPAYMENTS_FEE_NOTE } from './keyboards.js';
+import { payKeyboard, manualPayKeyboard } from './keyboards.js';
+import { bep20Instructions, BEP20_TOO_SMALL } from './bep20.js';
 import { sendMessageSafe } from './delivery.js';
 import { isEnabled as cryptoEnabled } from '../payments/cryptomus.js';
 import { isEnabled as nowpaymentsEnabled } from '../payments/nowpayments.js';
@@ -100,6 +101,7 @@ async function createTopUp(ctx, amount, provider) {
   try {
     result = await createTopUpOrder({ user: ctx.dbUser, amount, provider });
   } catch (e) {
+    if (e.code === 'AMOUNT_TOO_SMALL') return walletSend(ctx, BEP20_TOO_SMALL, new InlineKeyboard().text('⬅️ Back', 'w:topup'));
     logger.error({ err: e.message }, 'top-up failed');
     return walletSend(ctx, '⚠️ Could not create the top-up invoice. Please try again shortly.', new InlineKeyboard().text('⬅️ Wallet', 'balance'));
   }
@@ -112,11 +114,17 @@ async function createTopUp(ctx, amount, provider) {
       `Tap <b>Pay Now</b> to pay with bKash, Nagad, Rocket, card or internet banking. Your balance updates <b>automatically</b> within a minute of paying — just come back to this chat. ⚡`,
       payKeyboard(order));
   }
+  if (provider === 'NOWPAYMENTS') {
+    return walletSend(ctx,
+      `💳 <b>Top Up ${money(num(order.amount))}</b>\n` +
+      `🧾 <code>${escapeHtml(order.publicId)}</code>\n\n` +
+      bep20Instructions(order, result.payMinutes),
+      payKeyboard(order));
+  }
   const text =
     `💳 <b>Top Up ${money(num(order.amount))}</b>\n` +
     `🧾 <code>${escapeHtml(order.publicId)}</code>\n\n` +
-    `Tap <b>Pay Now</b> to pay with crypto. Your balance updates <b>automatically</b> once the payment confirms. ⚡` +
-    (provider === 'NOWPAYMENTS' ? NOWPAYMENTS_FEE_NOTE : '');
+    `Tap <b>Pay Now</b> to pay with crypto. Your balance updates <b>automatically</b> once the payment confirms. ⚡`;
   await walletSend(ctx, text, payKeyboard(order));
 }
 
@@ -205,7 +213,7 @@ async function chooseTopUpMethod(ctx, amount) {
     await ack(ctx);
     const kb = new InlineKeyboard();
     if (hasCrypto) kb.text('Crypto ⚡ (Auto)', `w:tuc:${amount}`).icon(UI.usdt).row();
-    if (hasNow) kb.text('NOWPayments ⚡ (Auto)', `w:tun:${amount}`).icon(UI.usdt).row();
+    if (hasNow) kb.text('USDT (BEP20) ⚡ (Auto)', `w:tun:${amount}`).icon(UI.usdt).row();
     if (hasEps) kb.text(`🇧🇩 ${money(toBdt(amount, await getBdtRate()), 'BDT')} bKash/Nagad/Card ⚡ (Auto)`, `w:tue:${amount}`).row();
     for (const m of manual) {
       const isAuto =

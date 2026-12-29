@@ -5,14 +5,6 @@ import config from '../config.js';
 import { toBdt } from '../payments/eps.js';
 import { currentTenant } from '../reseller/context.js';
 
-// Shown under NOWPayments invoices. Exchanges deduct their withdrawal fee from
-// what is sent, which is what makes payments land "partially paid".
-export const NOWPAYMENTS_FEE_NOTE =
-  `\n\n⚠️ <b>Important:</b> send the <b>exact crypto amount</b> shown on the payment page. ` +
-  `Paying from an exchange (Binance, Bybit…)? Its withdrawal fee is taken from what you send — ` +
-  `add that fee on top so the full amount arrives, or the payment will be marked incomplete.` +
-  (config.nowpayments.feePaidByUser ? ` The rate is locked for about 10 minutes, so pay promptly.` : '');
-
 const cryptomusConfigured = () => Boolean(config.cryptomus.merchantId && config.cryptomus.paymentKey);
 
 export function mainMenuKeyboard(isAdmin = false, { referral = true, owner = false } = {}) {
@@ -116,9 +108,9 @@ export function paymentKeyboard(product, qty, maxQty, opts = {}) {
   if (opts.crypto ?? cryptomusConfigured()) {
     kb.text(`Pay ${money(total)} with Crypto ⚡ (Auto)`, `checkout:${product.id}:${qty}`).icon(UI.usdt).row();
   }
-  // NOWPayments: second hosted-crypto option (opts.nowpayments from nowpayments.isEnabled()).
+  // NOWPayments: USDT BEP20, paid from the chat (opts.nowpayments from nowpayments.isEnabled()).
   if (opts.nowpayments) {
-    kb.text(`Pay ${money(total)} with NOWPayments ⚡ (Auto)`, `npchk:${product.id}:${qty}`).icon(UI.usdt).row();
+    kb.text(`Pay ${money(total)} with USDT (BEP20) ⚡ (Auto)`, `npchk:${product.id}:${qty}`).icon(UI.usdt).row();
   }
   // EPS: BDT payment (opts.eps = { rate } when eps.isEnabled()).
   if (opts.eps) {
@@ -164,9 +156,15 @@ export function manualPayKeyboard(order, { autoVerify = false, payId = '', idLab
   return kb;
 }
 
+// How to pay: a payment page, or an address and amount to copy.
+function payButtons(kb, order) {
+  if (order.payUrl) kb.url('💎 Pay Now', order.payUrl).row();
+  else if (order.payAddress) kb.copyText('📋 Copy Address', order.payAddress).copyText('📋 Copy Amount', String(order.payAmount)).row();
+}
+
 export function payKeyboard(order) {
   const kb = new InlineKeyboard();
-  if (order.payUrl) kb.url('💎 Pay Now', order.payUrl).row();
+  payButtons(kb, order);
   kb.text('🔄 Check Payment Status', `check:${order.id}`).row();
   kb.text('Cancel Order', `cancel:${order.id}`).icon(UI.cross).text('🏠 Menu', 'menu');
   return kb;
@@ -184,9 +182,9 @@ export function ordersKeyboard(orders) {
 
 export function orderDetailKeyboard(order) {
   const kb = new InlineKeyboard();
-  if (order.status === 'PENDING' && order.payUrl) {
-    kb.url('💎 Pay Now', order.payUrl).row();
-  kb.text('🔄 Check Payment Status', `check:${order.id}`).row();
+  if (order.status === 'PENDING' && (order.payUrl || order.payAddress)) {
+    payButtons(kb, order);
+    kb.text('🔄 Check Payment Status', `check:${order.id}`).row();
   }
   kb.text('⬅️ My Orders', 'orders').text('🏠 Menu', 'menu');
   return kb;

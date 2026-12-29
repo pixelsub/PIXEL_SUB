@@ -74,8 +74,14 @@ async function createProviderInvoiceInner(provider, { amount, currency, orderId,
     };
   }
   if (provider === 'NOWPAYMENTS') {
-    const inv = await nowpayments.createInvoice({ amount, currency, orderId, description });
-    return { uuid: inv.id, url: inv.invoice_url };
+    const p = await nowpayments.createPayment({ amount, currency, orderId, description });
+    return {
+      uuid: p.id,
+      url: null, // paid from the chat, there is no page to open
+      payMinutes: p.payMinutes,
+      extra: { paymentRef: p.id, payAddress: p.address, payAmount: p.amount, payCurrency: nowpayments.PAY_CURRENCY, network: 'BEP20' },
+      note: `USDT BEP20 ${p.amount} · payment ${p.id} · ${p.address}`,
+    };
   }
   const inv = await cryptomus.createInvoice({
     amount,
@@ -157,7 +163,7 @@ export async function createOrder({ user, product, quantity, provider = 'CRYPTOM
     await prisma.order.update({ where: { id: order.id }, data: { status: 'FAILED' } });
     await logEvent(order.id, 'note', `invoice creation failed: ${e.message}`);
     const err = new Error('Payment provider error');
-    err.code = 'INVOICE_FAILED';
+    err.code = e.code === 'AMOUNT_TOO_SMALL' ? e.code : 'INVOICE_FAILED';
     throw err;
   }
 
@@ -168,7 +174,7 @@ export async function createOrder({ user, product, quantity, provider = 'CRYPTOM
   });
   await logEvent(order.id, 'invoice_created', invoice.note || `uuid=${invoice.uuid}`);
 
-  return { order: updated, payUrl: invoice.url };
+  return { order: updated, payUrl: invoice.url, payMinutes: invoice.payMinutes };
 }
 
 /**
@@ -218,7 +224,7 @@ export async function createTopUpOrder({ user, amount, provider = 'CRYPTOMUS' })
     await prisma.order.update({ where: { id: order.id }, data: { status: 'FAILED' } });
     await logEvent(order.id, 'note', `invoice creation failed: ${e.message}`);
     const err = new Error('Payment provider error');
-    err.code = 'INVOICE_FAILED';
+    err.code = e.code === 'AMOUNT_TOO_SMALL' ? e.code : 'INVOICE_FAILED';
     throw err;
   }
 
@@ -227,7 +233,7 @@ export async function createTopUpOrder({ user, amount, provider = 'CRYPTOMUS' })
     data: { invoiceUuid: invoice.uuid, payUrl: invoice.url, ...invoice.extra },
   });
   await logEvent(order.id, 'invoice_created', invoice.note || `uuid=${invoice.uuid}`);
-  return { order: updated, payUrl: invoice.url };
+  return { order: updated, payUrl: invoice.url, payMinutes: invoice.payMinutes };
 }
 
 /**
@@ -951,7 +957,8 @@ export async function markPaidAndDeliver(orderId, paymentMeta = {}) {
         status: 'PAID',
         paidAt: order.paidAt || new Date(),
         payCurrency: paymentMeta.payer_currency || paymentMeta.currency || order.payCurrency,
-        payAmount: paymentMeta.payer_amount || paymentMeta.amount || order.payAmount,
+        // The column is text; NOWPayments sends numbers, which Prisma rejects.
+        payAmount: String(paymentMeta.payer_amount || paymentMeta.amount || order.payAmount || '') || null,
         network: paymentMeta.network || order.network,
       },
     });
@@ -1059,6 +1066,21 @@ async function reconcileNowPayments(order, paymentId, signedIpn) {
     if (signedIpn) problem += `; signed IPN not usable either (${nowpaymentsMismatch(order, signedIpn) || 'different payment'})`;
     logger.warn({ order: order.publicId, pid, problem }, 'NOWPayments payment not accepted');
     await noteOnce(order.id, problem);
+    return order.status;
+  }
+
+  // Money we must not deliver for by itself, but must not lose track of either:
+  // a second transfer to the address of an order, or one for a cancelled order.
+  const extra = order.payAddress && order.paymentRef !== String(pid);
+  if (extra || order.status === 'CANCELLED') {
+    if (['finished', 'partially_paid'].includes(info.payment_status)) {
+      const what = extra ? 'an extra transfer to an order that already had its own payment' : 'a payment for a cancelled order';
+      await noteOnce(order.id, `NOWPayments payment ${pid}: ${what}`);
+      await notifyAdmins(
+        `⚠️ <b>Order ${order.publicId}</b>: received ${what}.\n` +
+        `Got <b>${escapeHtml(String(info.actually_paid ?? '?'))} ${escapeHtml(String(info.pay_currency || ''))}</b>, payment <code>${escapeHtml(pid)}</code>.\nPlease check it and refund or credit the customer.`
+      ).catch(() => {});
+    }
     return order.status;
   }
 

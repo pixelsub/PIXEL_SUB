@@ -133,6 +133,7 @@ model Order {
   // Exchange transaction id matched to this order; unique to stop double-spend.
   externalTxId   String?   @unique
   payUrl         String?
+  payAddress     String?
   payCurrency    String?
   payAmount      String?
   network        String?

@@ -9,6 +9,7 @@ import { isEnabled as cryptoEnabled } from '../payments/cryptomus.js';
 import { isEnabled as nowpaymentsEnabled } from '../payments/nowpayments.js';
 import { isEnabled as epsEnabled, getBdtRate } from '../payments/eps.js';
 import { runEpsInBackground } from './background.js';
+import { bep20Instructions, BEP20_TOO_SMALL } from './bep20.js';
 import { createOrder, createManualOrder, notifyManualPending, reconcileOrder, payWithBalance, verifyBinanceByReference, verifyBybitByReference } from '../services/orders.js';
 import { showWallet, handleWalletText, clearWalletState } from './wallet.js';
 import { getWallet } from '../reseller/wallet.js';
@@ -26,7 +27,6 @@ import {
   backMenuKeyboard,
   qtyPromptKeyboard,
   statusEmoji,
-  NOWPAYMENTS_FEE_NOTE,
 } from './keyboards.js';
 import { showAdminMenu } from './admin.js';
 import { RULES, parseReferralPayload, referralLink, registerReferral, referralStats, isReferralBlocked, isReferralProgramEnabled } from '../services/referrals.js';
@@ -335,6 +335,7 @@ async function doCheckout(ctx, productId, qty, provider = 'CRYPTOMUS') {
         backMenuKeyboard().text('⬅️ Back', `p:${productId}`)
       );
     }
+    if (e.code === 'AMOUNT_TOO_SMALL') return smartSend(ctx, BEP20_TOO_SMALL, backMenuKeyboard().text('⬅️ Back', `p:${productId}`));
     logger.error({ err: e.message }, 'checkout failed');
     return smartSend(
       ctx,
@@ -356,8 +357,18 @@ async function doCheckout(ctx, productId, qty, provider = 'CRYPTOMUS') {
       `⏱️ This invoice expires in ${config.shop.orderExpiryMin} minutes.`;
     return smartSend(ctx, epsText, payKeyboard(order));
   }
+  if (provider === 'NOWPAYMENTS') {
+    const bepText =
+      `💎 <b>Pay with USDT (BEP20) ⚡ (Auto)</b>\n` +
+      `━━━━━━━━━━━━━━━\n\n` +
+      `🧾 Order: <b>${escapeHtml(order.publicId)}</b>\n` +
+      `${emojiHtml(product.emoji)} ${escapeHtml(product.name)} ×${qty}\n` +
+      `💵 <b>Price:</b> ${money(num(order.amount), order.currency)}\n\n` +
+      bep20Instructions(order, result.payMinutes);
+    return smartSend(ctx, bepText, payKeyboard(order));
+  }
   const text =
-    `💎 <b>Pay with ${provider === 'NOWPAYMENTS' ? 'NOWPayments' : 'Crypto'} ⚡ (Auto)</b>\n` +
+    `💎 <b>Pay with Crypto ⚡ (Auto)</b>\n` +
     `━━━━━━━━━━━━━━━\n\n` +
     `🧾 Order: <b>${escapeHtml(order.publicId)}</b>\n` +
     `${emojiHtml(product.emoji)} ${escapeHtml(product.name)} ×${qty}\n` +
@@ -376,8 +387,7 @@ async function doCheckout(ctx, productId, qty, provider = 'CRYPTOMUS') {
     ` confirms on the blockchain, and your items arrive here in seconds. ✅
 
 ` +
-    `⏱️ This invoice expires in ${config.shop.orderExpiryMin} minutes.` +
-    (provider === 'NOWPAYMENTS' ? NOWPAYMENTS_FEE_NOTE : '');
+    `⏱️ This invoice expires in ${config.shop.orderExpiryMin} minutes.`;
 
   await smartSend(ctx, text, payKeyboard(order));
 }
@@ -611,21 +621,21 @@ async function doCheckStatus(ctx, orderId) {
     return ctx.answerCallbackQuery({ text: '✅ Already delivered! Check the messages above.', show_alert: true }).catch(() => {});
   }
 
-  await ctx.answerCallbackQuery({ text: 'Checking payment…' }).catch(() => {});
+  // A tap can be answered only once, so check first and answer with the
+  // result. If the check took too long to answer the tap, send a message.
   const status = await reconcileOrder(order);
+  const tell = (text) => ctx.answerCallbackQuery({ text, show_alert: true }).catch(() => ctx.reply(text).catch(() => {}));
 
   if (status === 'PAID') {
     // Delivery message is pushed by reconcile; just confirm here.
-    await ctx.answerCallbackQuery({ text: '✅ Payment confirmed! Your items are on the way.', show_alert: true }).catch(() => {});
+    await tell(order.kind === 'TOPUP' ? '✅ Payment confirmed! Your wallet is topped up.' : '✅ Payment confirmed! Your items are on the way.');
     return;
   }
   if (status === 'FAILED') {
+    await ctx.answerCallbackQuery().catch(() => {});
     return smartSend(ctx, '⚠️ This payment failed or was cancelled. You can create a new order any time.', backMenuKeyboard());
   }
-  await ctx.answerCallbackQuery({
-    text: '⏳ Payment not detected yet. If you just paid, give it a minute — it confirms automatically.',
-    show_alert: true,
-  }).catch(() => {});
+  await tell('⏳ Payment not received yet. If you just paid, give it a minute — it confirms automatically.');
 }
 
 async function doCancel(ctx, orderId) {
@@ -684,7 +694,8 @@ async function showOrderDetail(ctx, orderId) {
     `${statusEmoji(order.status)} <b>Status:</b> ${order.status}\n` +
     `💵 <b>Total:</b> ${money(num(order.amount), order.currency)}\n` +
     `🗓️ ${dhakaTime(order.createdAt)}\n\n` +
-    `${lines}${deliveredBlock}`;
+    `${lines}${deliveredBlock}` +
+    (order.status === 'PENDING' && order.payAddress ? `\n\n${bep20Instructions(order)}` : '');
 
   await smartSend(ctx, text, orderDetailKeyboard(order));
 }
