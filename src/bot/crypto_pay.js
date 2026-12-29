@@ -1,4 +1,5 @@
 import { InlineKeyboard } from 'grammy';
+import config from '../config.js';
 import { emojiHtml, UI } from '../emoji.js';
 import { escapeHtml, money, num } from '../utils.js';
 import { NETWORKS, networkOf } from '../payments/nowpayments.js';
@@ -31,7 +32,7 @@ export const orderTitle = (order) =>
 export function cryptoInstructions(order, payMinutes = null) {
   const n = networkOf(order);
   return (
-    `📤 <b>Send exactly:</b>\n<code>${escapeHtml(order.payAmount)}</code> ${n.coin}\n\n` +
+    `📤 <b>Send exactly:</b>\n<code>${escapeHtml(order.payAmount)}</code> ${n.coin}\n${config.nowpayments.feePaidByUser ? '<i>Payment fee included.</i>\n' : ''}\n` +
     `🌐 <b>Network:</b> ${n.chain}\n\n` +
     `📥 <b>Address:</b>\n<code>${escapeHtml(order.payAddress)}</code>\n\n` +
     (payMinutes ? `⏱️ Please pay within <b>${payMinutes} minutes</b>.\n\n` : '') +

@@ -57,6 +57,12 @@ export const NETWORKS = {
 export const networkOf = (order) =>
   Object.values(NETWORKS).find((n) => n.pay === String(order.payCurrency || '').toLowerCase()) || NETWORKS.bep20;
 
+// A fixed rate (needed to charge NOWPayments' fee to the customer) has a high
+// minimum. Smaller BEP20 orders go without it, with the fee added to the price
+// here. Measured on BEP20: about $0.04 + 1.5%. Not done on the other networks,
+// where the fee is not known and could cost more than the order earns.
+const smallOrderFee = (amount) => Math.max(0.1, Math.ceil((0.04 + amount * 0.016) * 100) / 100);
+
 /**
  * Create a payment and get the address to pay to.
  * Throws with code AMOUNT_TOO_SMALL when it is under NOWPayments' minimum.
@@ -81,11 +87,22 @@ export async function createPayment({ amount, currency, orderId, description, ne
   };
   logger.info({ orderId, network, amount: body.price_amount, callbackUrl }, 'Creating NOWPayments payment');
   let p;
+  const send = async (payload) => {
+    try {
+      return await request('POST', '/payment', payload);
+    } catch (e) {
+      if (e.nowpayments?.code === 'AMOUNT_MINIMAL_ERROR' || /too small|less than minimal|minimal amount/i.test(e.message)) e.code = 'AMOUNT_TOO_SMALL';
+      throw e;
+    }
+  };
   try {
-    p = await request('POST', '/payment', body);
+    p = await send(body);
   } catch (e) {
-    if (e.nowpayments?.code === 'AMOUNT_MINIMAL_ERROR' || /too small|less than minimal|minimal amount/i.test(e.message)) e.code = 'AMOUNT_TOO_SMALL';
-    throw e;
+    if (e.code !== 'AMOUNT_TOO_SMALL' || !body.is_fixed_rate || network !== 'bep20') throw e;
+    const { is_fixed_rate, is_fee_paid_by_user, ...small } = body;
+    small.price_amount = Number((body.price_amount + smallOrderFee(body.price_amount)).toFixed(2));
+    logger.info({ orderId, amount: small.price_amount }, 'NOWPayments: small order, retrying without a fixed rate');
+    p = await send(small);
   }
   // Customers send money to whatever we show, so show nothing that is not
   // plainly a payment for this order on the network they picked.
