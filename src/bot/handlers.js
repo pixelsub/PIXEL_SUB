@@ -6,11 +6,11 @@ import config from '../config.js';
 import { money, num, escapeHtml, dhakaTime } from '../utils.js';
 import { getSetting, render } from '../services/settings.js';
 import { isEnabled as cryptoEnabled } from '../payments/cryptomus.js';
-import { isEnabled as nowpaymentsEnabled } from '../payments/nowpayments.js';
+import { isEnabled as nowpaymentsEnabled, NETWORKS } from '../payments/nowpayments.js';
 import { isEnabled as epsEnabled, getBdtRate } from '../payments/eps.js';
 import { runEpsInBackground } from './background.js';
-import { bep20Instructions, BEP20_TOO_SMALL } from './bep20.js';
-import { createOrder, createManualOrder, notifyManualPending, reconcileOrder, payWithBalance, verifyBinanceByReference, verifyBybitByReference } from '../services/orders.js';
+import { cryptoInstructions, cryptoPayText, networkKeyboard, networkText, orderTitle, tooSmallText } from './crypto_pay.js';
+import { createOrder, changeNetwork, createManualOrder, notifyManualPending, reconcileOrder, payWithBalance, verifyBinanceByReference, verifyBybitByReference } from '../services/orders.js';
 import { showWallet, handleWalletText, clearWalletState } from './wallet.js';
 import { getWallet } from '../reseller/wallet.js';
 import { setTxPrompt, getTxPrompt, clearTxPrompt, qtyPrompt, clearQtyPrompt } from './tx_prompt.js';
@@ -311,7 +311,45 @@ async function doPayWithBalance(ctx, productId, qty) {
 }
 
 
-async function doCheckout(ctx, productId, qty, provider = 'CRYPTOMUS') {
+// USDT / LTC: the customer picks a network before any order is made.
+async function showNetworks(ctx, productId, qty) {
+  if (!(await nowpaymentsEnabled())) {
+    return ctx.answerCallbackQuery({ text: 'This payment method is turned off right now. Please choose another payment method.', show_alert: true }).catch(() => {});
+  }
+  const product = await getProductWithStock(productId);
+  if (!product || !product.isActive) {
+    return ctx.answerCallbackQuery({ text: 'Product unavailable.', show_alert: true }).catch(() => {});
+  }
+  await ctx.answerCallbackQuery().catch(() => {});
+  const title = `${emojiHtml(product.emoji)} ${escapeHtml(product.name)} ×${qty}`;
+  return smartSend(ctx, networkText(title, money(num(product.price) * qty)), networkKeyboard((n) => `npgo:${productId}:${qty}:${n}`, `q:${productId}:${qty}`));
+}
+
+// Same order, another network. Without `network` it shows the choices.
+async function doChangeNetwork(ctx, orderId, network) {
+  const say = (text) => ctx.answerCallbackQuery({ text, show_alert: true }).catch(() => ctx.reply(text).catch(() => {}));
+  const order = await prisma.order.findUnique({ where: { id: orderId }, include: { items: true } });
+  if (!order || order.userId !== ctx.dbUser.id) return say('Order not found.');
+  if (order.status !== 'PENDING' || !order.payAddress) return say('This order can no longer be changed. Please create a new one.');
+  if (!(await nowpaymentsEnabled())) return say('This payment method is turned off right now.');
+  if (!network) {
+    await ctx.answerCallbackQuery().catch(() => {});
+    return smartSend(ctx, networkText(orderTitle(order), money(num(order.amount), order.currency)), networkKeyboard((n) => `npset:${order.id}:${n}`, `order:${order.id}`));
+  }
+  try {
+    const result = await changeNetwork(order, network);
+    await ctx.answerCallbackQuery().catch(() => {});
+    return smartSend(ctx, cryptoPayText(result.order, result.payMinutes), payKeyboard(result.order));
+  } catch (e) {
+    if (e.code === 'PAYMENT_SEEN') return say('We already see activity on your current payment. Please tap Check Payment Status instead.');
+    if (e.code === 'TOO_MANY') return say('The network was changed too many times. Please cancel and create a new order.');
+    if (e.code === 'AMOUNT_TOO_SMALL') return say(`This amount is too small for ${NETWORKS[network].label}. Please choose another network.`);
+    logger.error({ err: e.message, order: order.publicId, network }, 'network change failed');
+    return say('Could not change the network right now. Your current payment address still works.');
+  }
+}
+
+async function doCheckout(ctx, productId, qty, provider = 'CRYPTOMUS', network = undefined) {
   // Old Crypto buttons stay in chats after the admin switches crypto off.
   const enabled = provider === 'NOWPAYMENTS' ? await nowpaymentsEnabled() : provider === 'EPS' ? await epsEnabled() : await cryptoEnabled();
   if (!enabled) {
@@ -326,7 +364,7 @@ async function doCheckout(ctx, productId, qty, provider = 'CRYPTOMUS') {
 
   let result;
   try {
-    result = await createOrder({ user: ctx.dbUser, product, quantity: qty, provider });
+    result = await createOrder({ user: ctx.dbUser, product, quantity: qty, provider, network });
   } catch (e) {
     if (e.code === 'OUT_OF_STOCK') {
       return smartSend(
@@ -335,7 +373,7 @@ async function doCheckout(ctx, productId, qty, provider = 'CRYPTOMUS') {
         backMenuKeyboard().text('⬅️ Back', `p:${productId}`)
       );
     }
-    if (e.code === 'AMOUNT_TOO_SMALL') return smartSend(ctx, BEP20_TOO_SMALL, backMenuKeyboard().text('⬅️ Back', `p:${productId}`));
+    if (e.code === 'AMOUNT_TOO_SMALL') return smartSend(ctx, tooSmallText(network), backMenuKeyboard().text('⬅️ Back', `npchk:${productId}:${qty}`));
     logger.error({ err: e.message }, 'checkout failed');
     return smartSend(
       ctx,
@@ -358,14 +396,7 @@ async function doCheckout(ctx, productId, qty, provider = 'CRYPTOMUS') {
     return smartSend(ctx, epsText, payKeyboard(order));
   }
   if (provider === 'NOWPAYMENTS') {
-    const bepText =
-      `💎 <b>Pay with USDT (BEP20) ⚡ (Auto)</b>\n` +
-      `━━━━━━━━━━━━━━━\n\n` +
-      `🧾 Order: <b>${escapeHtml(order.publicId)}</b>\n` +
-      `${emojiHtml(product.emoji)} ${escapeHtml(product.name)} ×${qty}\n` +
-      `💵 <b>Price:</b> ${money(num(order.amount), order.currency)}\n\n` +
-      bep20Instructions(order, result.payMinutes);
-    return smartSend(ctx, bepText, payKeyboard(order));
+    return smartSend(ctx, cryptoPayText(order, result.payMinutes), payKeyboard(order));
   }
   const text =
     `💎 <b>Pay with Crypto ⚡ (Auto)</b>\n` +
@@ -695,7 +726,7 @@ async function showOrderDetail(ctx, orderId) {
     `💵 <b>Total:</b> ${money(num(order.amount), order.currency)}\n` +
     `🗓️ ${dhakaTime(order.createdAt)}\n\n` +
     `${lines}${deliveredBlock}` +
-    (order.status === 'PENDING' && order.payAddress ? `\n\n${bep20Instructions(order)}` : '');
+    (order.status === 'PENDING' && order.payAddress ? `\n\n${cryptoInstructions(order)}` : '');
 
   await smartSend(ctx, text, orderDetailKeyboard(order));
 }
@@ -853,7 +884,16 @@ export function registerHandlers(bot) {
     await doCheckout(ctx, Number(ctx.match[1]), Number(ctx.match[2]));
   });
   bot.callbackQuery(/^npchk:(\d+):(\d+)$/, async (ctx) => {
-    await doCheckout(ctx, Number(ctx.match[1]), Number(ctx.match[2]), 'NOWPAYMENTS');
+    await showNetworks(ctx, Number(ctx.match[1]), Number(ctx.match[2]));
+  });
+  bot.callbackQuery(/^npgo:(\d+):(\d+):(bep20|trc20|ltc)$/, async (ctx) => {
+    await doCheckout(ctx, Number(ctx.match[1]), Number(ctx.match[2]), 'NOWPAYMENTS', ctx.match[3]);
+  });
+  bot.callbackQuery(/^npnet:(\d+)$/, async (ctx) => {
+    await doChangeNetwork(ctx, Number(ctx.match[1]));
+  });
+  bot.callbackQuery(/^npset:(\d+):(bep20|trc20|ltc)$/, async (ctx) => {
+    await doChangeNetwork(ctx, Number(ctx.match[1]), ctx.match[2]);
   });
   bot.callbackQuery(/^epschk:(\d+):(\d+)$/, async (ctx) => {
     await runEpsInBackground(ctx, () => doCheckout(ctx, Number(ctx.match[1]), Number(ctx.match[2]), 'EPS'));

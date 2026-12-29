@@ -108,9 +108,9 @@ export function paymentKeyboard(product, qty, maxQty, opts = {}) {
   if (opts.crypto ?? cryptomusConfigured()) {
     kb.text(`Pay ${money(total)} with Crypto ⚡ (Auto)`, `checkout:${product.id}:${qty}`).icon(UI.usdt).row();
   }
-  // NOWPayments: USDT BEP20, paid from the chat (opts.nowpayments from nowpayments.isEnabled()).
+  // NOWPayments: USDT or LTC, paid from the chat; the network is picked next (opts.nowpayments from nowpayments.isEnabled()).
   if (opts.nowpayments) {
-    kb.text(`Pay ${money(total)} with USDT (BEP20) ⚡ (Auto)`, `npchk:${product.id}:${qty}`).icon(UI.usdt).row();
+    kb.text(`Pay ${money(total)} with USDT / LTC ⚡ (Auto)`, `npchk:${product.id}:${qty}`).icon(UI.usdt).row();
   }
   // EPS: BDT payment (opts.eps = { rate } when eps.isEnabled()).
   if (opts.eps) {
@@ -166,6 +166,7 @@ export function payKeyboard(order) {
   const kb = new InlineKeyboard();
   payButtons(kb, order);
   kb.text('🔄 Check Payment Status', `check:${order.id}`).row();
+  if (order.payAddress) kb.text('🔁 Change Network', `npnet:${order.id}`).row();
   kb.text('Cancel Order', `cancel:${order.id}`).icon(UI.cross).text('🏠 Menu', 'menu');
   return kb;
 }

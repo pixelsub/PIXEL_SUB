@@ -58,7 +58,7 @@ async function createProviderInvoice(provider, args) {
   }
 }
 
-async function createProviderInvoiceInner(provider, { amount, currency, orderId, description, user }) {
+async function createProviderInvoiceInner(provider, { amount, currency, orderId, description, user, network = 'bep20' }) {
   if (provider === 'EPS') {
     const rate = await eps.getBdtRate();
     const bdtAmount = eps.toBdt(amount, rate);
@@ -74,13 +74,14 @@ async function createProviderInvoiceInner(provider, { amount, currency, orderId,
     };
   }
   if (provider === 'NOWPAYMENTS') {
-    const p = await nowpayments.createPayment({ amount, currency, orderId, description });
+    const p = await nowpayments.createPayment({ amount, currency, orderId, description, network });
+    const net = nowpayments.NETWORKS[network];
     return {
       uuid: p.id,
       url: null, // paid from the chat, there is no page to open
       payMinutes: p.payMinutes,
-      extra: { paymentRef: p.id, payAddress: p.address, payAmount: p.amount, payCurrency: nowpayments.PAY_CURRENCY, network: 'BEP20' },
-      note: `USDT BEP20 ${p.amount} · payment ${p.id} · ${p.address}`,
+      extra: { paymentRef: p.id, payAddress: p.address, payAmount: p.amount, payCurrency: net.pay, network: net.short },
+      note: `${net.label} ${p.amount} · payment ${p.id} · ${p.address}`,
     };
   }
   const inv = await cryptomus.createInvoice({
@@ -97,7 +98,7 @@ async function createProviderInvoiceInner(provider, { amount, currency, orderId,
  * invoice with `provider` (CRYPTOMUS or NOWPAYMENTS).
  * Returns { order, payUrl } or throws { code: 'OUT_OF_STOCK' | ... }.
  */
-export async function createOrder({ user, product, quantity, provider = 'CRYPTOMUS' }) {
+export async function createOrder({ user, product, quantity, provider = 'CRYPTOMUS', network }) {
   if (!INVOICE_PROVIDERS.has(provider)) throw new Error(`Unknown invoice provider ${provider}`);
   quantity = Math.max(1, Math.floor(Number(quantity) || 1));
   product = applyTenantPricing(product);
@@ -157,6 +158,7 @@ export async function createOrder({ user, product, quantity, provider = 'CRYPTOM
       orderId: invId,
       description: `${publicId} - ${quantity} x ${product.name}`,
       user,
+      network,
     });
   } catch (e) {
     logger.error({ err: e.message, order: publicId, provider }, 'invoice creation failed');
@@ -182,7 +184,7 @@ export async function createOrder({ user, product, quantity, provider = 'CRYPTOM
  * invoice + webhook + poller pipeline; on payment we credit balance instead of
  * delivering a product.
  */
-export async function createTopUpOrder({ user, amount, provider = 'CRYPTOMUS' }) {
+export async function createTopUpOrder({ user, amount, provider = 'CRYPTOMUS', network }) {
   if (!INVOICE_PROVIDERS.has(provider)) throw new Error(`Unknown invoice provider ${provider}`);
   amount = +Number(amount).toFixed(2);
   if (!(amount > 0)) {
@@ -218,6 +220,7 @@ export async function createTopUpOrder({ user, amount, provider = 'CRYPTOMUS' })
       orderId: invId,
       description: `${publicId} - wallet top-up`,
       user,
+      network,
     });
   } catch (e) {
     logger.error({ err: e.message, order: publicId, provider }, 'top-up invoice failed');
@@ -234,6 +237,48 @@ export async function createTopUpOrder({ user, amount, provider = 'CRYPTOMUS' })
   });
   await logEvent(order.id, 'invoice_created', invoice.note || `uuid=${invoice.uuid}`);
   return { order: updated, payUrl: invoice.url, payMinutes: invoice.payMinutes };
+}
+
+// Payments of an order whose customer changed network, before and after. Each
+// address stays valid at NOWPayments, so each payment must stay recognisable.
+const NETWORK_PAYMENT = 'network_payment';
+const MAX_NETWORK_CHANGES = 4;
+async function switchedPayments(orderId) {
+  const rows = await prisma.orderEvent.findMany({ where: { orderId, type: NETWORK_PAYMENT }, orderBy: { id: 'asc' } });
+  return [...new Set(rows.map((r) => r.message))];
+}
+
+/**
+ * Give an unpaid NOWPayments order a new payment on another network. Refused
+ * (code PAYMENT_SEEN) once money is on its way to the current address.
+ */
+export async function changeNetwork(order, network) {
+  const fail = (code) => Object.assign(new Error(code), { code });
+  if (order.status !== 'PENDING' || !order.payAddress || !nowpayments.NETWORKS[network]) throw fail('NOT_PAYABLE');
+  const earlier = await switchedPayments(order.id);
+  if (earlier.length > MAX_NETWORK_CHANGES) throw fail('TOO_MANY');
+  const current = await nowpayments.getPayment(order.paymentRef);
+  if (current.payment_status !== 'waiting') throw fail('PAYMENT_SEEN');
+
+  const p = await createProviderInvoice('NOWPAYMENTS', {
+    amount: num(order.amount),
+    currency: order.currency,
+    orderId: order.invoiceOrderId,
+    description: `${order.publicId} - network change`,
+    network,
+  });
+  for (const pid of [order.paymentRef, p.uuid]) {
+    // Not logEvent, which swallows errors: a payment we fail to remember would
+    // not be delivered. The new address is shown only once both are saved.
+    if (!earlier.includes(pid)) await prisma.orderEvent.create({ data: { orderId: order.id, type: NETWORK_PAYMENT, message: pid } });
+  }
+  const updated = await prisma.order.update({
+    where: { id: order.id },
+    data: { invoiceUuid: p.uuid, ...p.extra, expiresAt: new Date(Date.now() + config.shop.orderExpiryMin * 60 * 1000) },
+    include: { items: true, user: true },
+  });
+  await logEvent(order.id, 'invoice_created', p.note);
+  return { order: updated, payMinutes: p.payMinutes };
 }
 
 /**
@@ -985,7 +1030,18 @@ export async function reconcileOrder(order, opts = {}) {
   // Manually-verified methods (Binance, Bybit, …) are confirmed by an admin,
   // never by an API call.
   if (config.manualMethodKeys.has(order.method)) return order.status;
-  if (order.method === 'NOWPAYMENTS') return reconcileNowPayments(order, opts.paymentId, opts.signedIpn);
+  if (order.method === 'NOWPAYMENTS') {
+    let status = await reconcileNowPayments(order, opts.paymentId, opts.signedIpn);
+    if (opts.paymentId || !order.payAddress) return status;
+    // The customer may have paid an address shown before a network change.
+    for (const pid of await switchedPayments(order.id)) {
+      if (!['PENDING', 'FAILED', 'EXPIRED'].includes(status)) break;
+      if (pid === order.paymentRef) continue;
+      const now = await prisma.order.findUnique({ where: { id: order.id } });
+      if ((await reconcileNowPayments(now, pid)) === 'PAID') status = 'PAID';
+    }
+    return status;
+  }
   if (order.method === 'EPS') return reconcileEps(order);
   if (!order.invoiceUuid && !order.invoiceOrderId) return order.status;
   let info;
@@ -1071,7 +1127,11 @@ async function reconcileNowPayments(order, paymentId, signedIpn) {
 
   // Money we must not deliver for by itself, but must not lose track of either:
   // a second transfer to the address of an order, or one for a cancelled order.
-  const extra = order.payAddress && order.paymentRef !== String(pid);
+  // An address from before a network change is no extra while nothing is paid.
+  const other = Boolean(order.payAddress) && order.paymentRef !== String(pid);
+  const unpaid = ['PENDING', 'FAILED', 'EXPIRED'].includes(order.status);
+  const switched = other && unpaid && (await switchedPayments(order.id)).includes(String(pid));
+  const extra = other && !switched;
   if (extra || order.status === 'CANCELLED') {
     if (['finished', 'partially_paid'].includes(info.payment_status)) {
       const what = extra ? 'an extra transfer to an order that already had its own payment' : 'a payment for a cancelled order';
@@ -1083,6 +1143,10 @@ async function reconcileNowPayments(order, paymentId, signedIpn) {
     }
     return order.status;
   }
+
+  // A payment the customer moved away from says nothing about the order (it
+  // will simply expire) unless money arrived on it.
+  if (switched && !nowpayments.PAID_STATUSES.has(info.payment_status) && !nowpayments.UNDERPAID_STATUSES.has(info.payment_status)) return order.status;
 
   if (order.paymentRef !== String(pid)) {
     await prisma.order.update({ where: { id: order.id }, data: { paymentRef: String(pid) } });

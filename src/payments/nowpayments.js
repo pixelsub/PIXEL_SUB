@@ -3,7 +3,7 @@ import config from '../config.js';
 import logger from '../logger.js';
 import { getSetting } from '../services/settings.js';
 
-// NOWPayments (https://nowpayments.io): USDT on BNB Smart Chain (BEP20) only.
+// NOWPayments (https://nowpayments.io): USDT on BEP20 or TRC20, or LTC.
 //
 // Flow: we create a payment (POST /payment) and show its deposit address and
 // exact amount in the chat, so the customer never leaves the bot. NOWPayments
@@ -45,19 +45,31 @@ async function request(method, path, body) {
   return json;
 }
 
-export const PAY_CURRENCY = 'usdtbsc'; // USDT on BNB Smart Chain (BEP20)
+// What customers can pay with. `pay` is NOWPayments' currency code; `address`
+// is what a deposit address on that network looks like.
+export const NETWORKS = {
+  bep20: { key: 'bep20', pay: 'usdtbsc', coin: 'USDT', short: 'BEP20', label: 'USDT (BEP20)', chain: 'BNB Smart Chain (BEP20)', address: /^0x[0-9a-fA-F]{40}$/ },
+  trc20: { key: 'trc20', pay: 'usdttrc20', coin: 'USDT', short: 'TRC20', label: 'USDT (TRC20)', chain: 'Tron (TRC20)', address: /^T[1-9A-HJ-NP-Za-km-z]{33}$/ },
+  ltc: { key: 'ltc', pay: 'ltc', coin: 'LTC', short: 'Litecoin', label: 'Litecoin (LTC)', chain: 'Litecoin (LTC)', address: /^(ltc1[02-9ac-hj-np-z]{20,80}|[LM][1-9A-HJ-NP-Za-km-z]{25,34})$/ },
+};
+
+/** The network an order was set up to be paid on. */
+export const networkOf = (order) =>
+  Object.values(NETWORKS).find((n) => n.pay === String(order.payCurrency || '').toLowerCase()) || NETWORKS.bep20;
 
 /**
  * Create a payment and get the address to pay to.
  * Throws with code AMOUNT_TOO_SMALL when it is under NOWPayments' minimum.
  * @returns {{ id: string, address: string, amount: string, payMinutes: number|null }}
  */
-export async function createPayment({ amount, currency, orderId, description }) {
+export async function createPayment({ amount, currency, orderId, description, network = 'bep20' }) {
+  const net = NETWORKS[network];
+  if (!net) throw new Error(`Unknown network ${network}`);
   const callbackUrl = `${config.publicUrl}/api/webhook/nowpayments`;
   const body = {
     price_amount: Number(Number(amount).toFixed(2)),
     price_currency: String(currency || config.shop.currency).toLowerCase(),
-    pay_currency: PAY_CURRENCY,
+    pay_currency: net.pay,
     order_id: orderId,
     // ASCII only: non-ASCII characters are serialized differently by
     // NOWPayments' IPN signer and broke signature checks.
@@ -67,7 +79,7 @@ export async function createPayment({ amount, currency, orderId, description }) 
     // fixed rate, so both flags travel together.
     ...(config.nowpayments.feePaidByUser ? { is_fixed_rate: true, is_fee_paid_by_user: true } : {}),
   };
-  logger.info({ orderId, amount: body.price_amount, callbackUrl }, 'Creating NOWPayments payment');
+  logger.info({ orderId, network, amount: body.price_amount, callbackUrl }, 'Creating NOWPayments payment');
   let p;
   try {
     p = await request('POST', '/payment', body);
@@ -76,10 +88,10 @@ export async function createPayment({ amount, currency, orderId, description }) 
     throw e;
   }
   // Customers send money to whatever we show, so show nothing that is not
-  // plainly a BEP20 USDT payment for this order.
-  const ok = p?.payment_id && /^0x[0-9a-fA-F]{40}$/.test(p.pay_address || '') && Number(p.pay_amount) > 0
-    && String(p.pay_currency).toLowerCase() === PAY_CURRENCY && String(p.order_id) === String(orderId);
-  if (!ok) throw new Error('NOWPayments payment response is not a USDT BEP20 payment for this order');
+  // plainly a payment for this order on the network they picked.
+  const ok = p?.payment_id && net.address.test(p.pay_address || '') && Number(p.pay_amount) > 0
+    && String(p.pay_currency).toLowerCase() === net.pay && String(p.order_id) === String(orderId);
+  if (!ok) throw new Error(`NOWPayments payment response is not a ${net.label} payment for this order`);
   const until = Date.parse(p.expiration_estimate_date || p.valid_until || '');
   const minutes = Math.floor((until - Date.now()) / 60_000);
   return {

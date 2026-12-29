@@ -7,7 +7,7 @@ import { money, num, escapeHtml } from '../utils.js';
 import { runEpsInBackground } from './background.js';
 import { createTopUpOrder, createManualTopUpOrder, notifyManualPending } from '../services/orders.js';
 import { payKeyboard, manualPayKeyboard } from './keyboards.js';
-import { bep20Instructions, BEP20_TOO_SMALL } from './bep20.js';
+import { cryptoPayText, networkKeyboard, networkText, tooSmallText } from './crypto_pay.js';
 import { sendMessageSafe } from './delivery.js';
 import { isEnabled as cryptoEnabled } from '../payments/cryptomus.js';
 import { isEnabled as nowpaymentsEnabled } from '../payments/nowpayments.js';
@@ -83,12 +83,16 @@ async function ack(ctx, text) {
   await ctx.answerCallbackQuery(text ? { text } : undefined).catch(() => {});
 }
 
-async function startTopUp(ctx, amount, provider = 'CRYPTOMUS') {
+async function startTopUp(ctx, amount, provider = 'CRYPTOMUS', network = undefined) {
   if (provider === 'EPS') return runEpsInBackground(ctx, () => createTopUp(ctx, amount, provider));
-  return createTopUp(ctx, amount, provider);
+  if (provider === 'NOWPAYMENTS' && !network && (await nowpaymentsEnabled())) {
+    await ack(ctx);
+    return walletSend(ctx, networkText('💳 Wallet top-up', money(amount)), networkKeyboard((n) => `w:tug:${amount}:${n}`, 'w:topup'));
+  }
+  return createTopUp(ctx, amount, provider, network);
 }
 
-async function createTopUp(ctx, amount, provider) {
+async function createTopUp(ctx, amount, provider, network) {
   // Old Crypto buttons stay in chats after the admin switches crypto off.
   if (!(await providerEnabled(provider))) {
     if (ctx.callbackQuery) {
@@ -99,9 +103,9 @@ async function createTopUp(ctx, amount, provider) {
   await ack(ctx, 'Creating invoice…');
   let result;
   try {
-    result = await createTopUpOrder({ user: ctx.dbUser, amount, provider });
+    result = await createTopUpOrder({ user: ctx.dbUser, amount, provider, network });
   } catch (e) {
-    if (e.code === 'AMOUNT_TOO_SMALL') return walletSend(ctx, BEP20_TOO_SMALL, new InlineKeyboard().text('⬅️ Back', 'w:topup'));
+    if (e.code === 'AMOUNT_TOO_SMALL') return walletSend(ctx, tooSmallText(network), new InlineKeyboard().text('⬅️ Back', `w:tun:${amount}`));
     logger.error({ err: e.message }, 'top-up failed');
     return walletSend(ctx, '⚠️ Could not create the top-up invoice. Please try again shortly.', new InlineKeyboard().text('⬅️ Wallet', 'balance'));
   }
@@ -115,11 +119,7 @@ async function createTopUp(ctx, amount, provider) {
       payKeyboard(order));
   }
   if (provider === 'NOWPAYMENTS') {
-    return walletSend(ctx,
-      `💳 <b>Top Up ${money(num(order.amount))}</b>\n` +
-      `🧾 <code>${escapeHtml(order.publicId)}</code>\n\n` +
-      bep20Instructions(order, result.payMinutes),
-      payKeyboard(order));
+    return walletSend(ctx, cryptoPayText(order, result.payMinutes), payKeyboard(order));
   }
   const text =
     `💳 <b>Top Up ${money(num(order.amount))}</b>\n` +
@@ -213,7 +213,7 @@ async function chooseTopUpMethod(ctx, amount) {
     await ack(ctx);
     const kb = new InlineKeyboard();
     if (hasCrypto) kb.text('Crypto ⚡ (Auto)', `w:tuc:${amount}`).icon(UI.usdt).row();
-    if (hasNow) kb.text('USDT (BEP20) ⚡ (Auto)', `w:tun:${amount}`).icon(UI.usdt).row();
+    if (hasNow) kb.text('USDT / LTC ⚡ (Auto)', `w:tun:${amount}`).icon(UI.usdt).row();
     if (hasEps) kb.text(`🇧🇩 ${money(toBdt(amount, await getBdtRate()), 'BDT')} bKash/Nagad/Card ⚡ (Auto)`, `w:tue:${amount}`).row();
     for (const m of manual) {
       const isAuto =
@@ -272,6 +272,7 @@ export function registerWalletHandlers(bot) {
   // Direct crypto top-up (after method picker)
   bot.callbackQuery(/^w:tuc:(\d+(?:\.\d+)?)$/, async (ctx) => { await startTopUp(ctx, parseFloat(ctx.match[1])); });
   bot.callbackQuery(/^w:tun:(\d+(?:\.\d+)?)$/, async (ctx) => { await startTopUp(ctx, parseFloat(ctx.match[1]), 'NOWPAYMENTS'); });
+  bot.callbackQuery(/^w:tug:(\d+(?:\.\d+)?):(bep20|trc20|ltc)$/, async (ctx) => { await startTopUp(ctx, parseFloat(ctx.match[1]), 'NOWPAYMENTS', ctx.match[2]); });
   bot.callbackQuery(/^w:tue:(\d+(?:\.\d+)?)$/, async (ctx) => { await startTopUp(ctx, parseFloat(ctx.match[1]), 'EPS'); });
   // Manual top-up for a specific method
   bot.callbackQuery(/^w:mt:([A-Z]+):(\d+(?:\.\d+)?)$/, async (ctx) => { await startManualTopUp(ctx, ctx.match[1], parseFloat(ctx.match[2])); });
