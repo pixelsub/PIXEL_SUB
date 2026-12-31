@@ -8,6 +8,7 @@ import * as tokopremium from './tokopremium.js';
 import * as ventebot from './ventebot.js';
 import * as hangout from './hangout.js';
 import * as qcst from './qcst.js';
+import * as aitoolify from './aitoolify.js';
 import { announceRestocks } from '../services/restock.js';
 
 export { SupplierError } from './tokopremium.js';
@@ -18,6 +19,7 @@ export const CONNECTORS = {
   hangout: { label: 'Hangout', defaultBaseUrl: 'https://hangoutapi.tg-tools.shop/api/v1', defaultCurrency: 'USD', client: hangout },
   // Currency USD → USDT wallet; set VND to buy from the VND wallet instead.
   qcst: { label: 'QCST', defaultBaseUrl: 'https://api.qcst.tech', defaultCurrency: 'USD', client: qcst },
+  aitoolify: { label: 'AI Toolify', defaultBaseUrl: 'https://bot.aitoolifystudio.io/api/reseller/v1', defaultCurrency: 'USD', client: aitoolify },
 };
 
 function connectorFor(supplier) {
